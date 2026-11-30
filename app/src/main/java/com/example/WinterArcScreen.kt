@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.ui.theme.GlassBackground
 import com.example.ui.theme.GlassTheme
 import com.example.ui.theme.floatingTextShadow
@@ -57,6 +58,121 @@ fun WinterArcScreen(
     val context = LocalContext.current
     val isLightMode = GlassTheme.isLightMode.value
     val isBn = LanguageStore.currentLanguage.value == "bn"
+    val inSeason = remember { isWinterArcSeason() }
+
+    if (!inSeason) {
+        BackHandler {
+            onBack()
+        }
+        GlassBackground {
+            Column(
+                modifier = modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .glassCard(cornerSize = 24.dp, borderWidth = 1.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = if (isLightMode) Color(0xFF0F172A) else Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "WINTER ARC",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.sp,
+                        color = if (isLightMode) Color(0xFF0284C7) else Color(0xFF00B4D8)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 460.dp)
+                            .glassCard(cornerSize = 26.dp, glassAlpha = 0.96f),
+                        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF00B4D8).copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AcUnit,
+                                    contentDescription = "Winter Arc",
+                                    tint = Color(0xFF00B4D8),
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = "Winter Arc returns in November",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Black,
+                                color = if (isLightMode) Color(0xFF0F172A) else Color.White,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = if (isBn) {
+                                    "উইন্টার আর্ক প্রতি বছর ১ নভেম্বর থেকে ২৮/২৯ ফেব্রুয়ারি পর্যন্ত সক্রিয় থাকে। আপনার আগের সব রেকর্ড ও কাস্টম রুটিন নিরাপদে সংরক্ষিত আছে।"
+                                } else {
+                                    "Winter Arc runs yearly from November 1 through February 28/29. All your custom routines and past records are safely preserved."
+                                },
+                                fontSize = 13.sp,
+                                color = if (isLightMode) Color(0xFF475569) else Color(0xFFCBD5E1),
+                                textAlign = TextAlign.Center,
+                                lineHeight = 19.sp
+                            )
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Button(
+                                onClick = onBack,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8)),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text(
+                                    text = if (isBn) "হোমে ফিরে যান" else "Back to Home",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
 
     var selectedSubTab by remember(initialSubTab) { mutableStateOf(initialSubTab) }
 
@@ -99,18 +215,18 @@ fun WinterArcScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
+        if (granted && isWinterArcSeason()) {
             winterArcViewModel.scheduleAllSmartWaterSlots()
         }
     }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (inSeason && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
-    // October 1 Start Calculation
+    // November 1 Start Calculation
     val arcDaysInfo = remember(timelineMode) {
         calculateArcDays(timelineMode)
     }
@@ -291,8 +407,8 @@ fun WinterArcScreen(
                         disciplineScore = disciplineScore,
                         completedChallenges = completedChallenges,
                         totalChallenges = totalChallenges,
-                        isBeforeOctober = arcDaysInfo.isBeforeOctober,
-                        daysUntilOctober = arcDaysInfo.daysUntilOctober,
+                        isBeforeSeasonStart = arcDaysInfo.isBeforeSeasonStart,
+                        daysUntilSeasonStart = arcDaysInfo.daysUntilSeasonStart,
                         previewUnlocked = previewUnlocked,
                         onTogglePreview = { previewUnlocked = !previewUnlocked },
                         isBn = isBn
@@ -304,8 +420,8 @@ fun WinterArcScreen(
                         reminderEnabled = waterReminderEnabled,
                         reminderIntervalMins = waterReminderInterval,
                         waterAutoMode = waterAutoMode,
-                        isBeforeOctober = arcDaysInfo.isBeforeOctober,
-                        daysUntilOctober = arcDaysInfo.daysUntilOctober,
+                        isBeforeSeasonStart = arcDaysInfo.isBeforeSeasonStart,
+                        daysUntilSeasonStart = arcDaysInfo.daysUntilSeasonStart,
                         previewUnlocked = previewUnlocked,
                         onTogglePreview = { previewUnlocked = !previewUnlocked },
                         onToggleAutoMode = { winterArcViewModel.toggleWaterAutoMode(it) },
@@ -343,8 +459,8 @@ fun WinterArcScreen(
                         disciplineScore = disciplineScore,
                         completedChallenges = completedChallenges,
                         totalChallenges = totalChallenges,
-                        isBeforeOctober = arcDaysInfo.isBeforeOctober,
-                        daysUntilOctober = arcDaysInfo.daysUntilOctober,
+                        isBeforeSeasonStart = arcDaysInfo.isBeforeSeasonStart,
+                        daysUntilSeasonStart = arcDaysInfo.daysUntilSeasonStart,
                         previewUnlocked = previewUnlocked,
                         onTogglePreview = { previewUnlocked = !previewUnlocked },
                         isBn = isBn
@@ -453,8 +569,8 @@ fun ChallengesTabContent(
     disciplineScore: Int,
     completedChallenges: Int,
     totalChallenges: Int,
-    isBeforeOctober: Boolean = false,
-    daysUntilOctober: Int = 0,
+    isBeforeSeasonStart: Boolean = false,
+    daysUntilSeasonStart: Int = 0,
     previewUnlocked: Boolean = false,
     onTogglePreview: () -> Unit = {},
     isBn: Boolean = true
@@ -469,8 +585,8 @@ fun ChallengesTabContent(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // October 1 Countdown Notice (Scrolls naturally with content)
-        if (arcDaysInfo.isBeforeOctober) {
+        // November 1 Countdown Notice (Scrolls naturally with content)
+        if (arcDaysInfo.isBeforeSeasonStart) {
             item {
                 Card(
                     modifier = Modifier
@@ -487,13 +603,13 @@ fun ChallengesTabContent(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = if (isBn) "⏳ আর মাত্র ${arcDaysInfo.daysUntilOctober} দিন বাকি! (১ অক্টোবর থেকে শুরু)" else "⏳ Only ${arcDaysInfo.daysUntilOctober} days left! (Starts Oct 1)",
+                                text = if (isBn) "⏳ আর মাত্র ${arcDaysInfo.daysUntilSeasonStart} দিন বাকি! (১ নভেম্বর থেকে শুরু)" else "⏳ Only ${arcDaysInfo.daysUntilSeasonStart} days left! (Starts Nov 1)",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFFFFD54F)
                             )
                             Text(
-                                text = if (isBn) "১ অক্টোবর ভোর ৫:০০ টায় স্বয়ংক্রিয়ভাবে ডে-১ শুরু হবে। এখন থেকেই ব্যায়াম ও রুটিন সাজিয়ে প্রস্তুত থাকুন!" else "Day-1 starts automatically on Oct 1 at 5:00 AM. Prepare routines and workouts now!",
+                                text = if (isBn) "১ নভেম্বর ভোর ৫:০০ টায় স্বয়ংক্রিয়ভাবে ডে-১ শুরু হবে। এখন থেকেই ব্যায়াম ও রুটিন সাজিয়ে প্রস্তুত থাকুন!" else "Day-1 starts automatically on Nov 1 at 5:00 AM. Prepare routines and workouts now!",
                                 fontSize = 11.sp,
                                 color = Color.White,
                                 lineHeight = 15.sp
@@ -540,7 +656,7 @@ fun ChallengesTabContent(
                             }
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = if (arcDaysInfo.isBeforeOctober) {
+                                text = if (arcDaysInfo.isBeforeSeasonStart) {
                                     if (isBn) "প্রস্তুতি পর্ব (Pre-Arc)" else "Preparation Phase (Pre-Arc)"
                                 } else {
                                     if (isBn) "দিন ${arcDaysInfo.currentDay} / ${arcDaysInfo.totalDays}" else "Day ${arcDaysInfo.currentDay} / ${arcDaysInfo.totalDays}"
@@ -600,7 +716,7 @@ fun ChallengesTabContent(
             }
         }
 
-        if (isBeforeOctober && !previewUnlocked) {
+        if (isBeforeSeasonStart && !previewUnlocked) {
             item {
                 Card(
                     modifier = Modifier
@@ -622,7 +738,7 @@ fun ChallengesTabContent(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "🔒 উইন্টার আর্ক ১ অক্টোবর স্বয়ংক্রিয়ভাবে শুরু হবে",
+                            text = "🔒 উইন্টার আর্ক ১ নভেম্বর স্বয়ংক্রিয়ভাবে শুরু হবে",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFFFFD54F),
@@ -630,7 +746,7 @@ fun ChallengesTabContent(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "চ্যালেঞ্জের ট্র্যাকিং ও দৈনিক স্কোর ১ অক্টোবর ভোর ৫:০০ AM থেকে স্বয়ংক্রিয়ভাবে গণনা শুরু হবে। আর মাত্র $daysUntilOctober দিন বাকি! এখন থেকেই রুটিন ও ওয়ার্কআউট সাজিয়ে সম্পূর্ণ প্রস্তুত থাকুন।",
+                            text = "চ্যালেঞ্জের ট্র্যাকিং ও দৈনিক স্কোর ১ নভেম্বর ভোর ৫:০০ AM থেকে স্বয়ংক্রিয়ভাবে গণনা শুরু হবে। আর মাত্র $daysUntilSeasonStart দিন বাকি! এখন থেকেই রুটিন ও ওয়ার্কআউট সাজিয়ে সম্পূর্ণ প্রস্তুত থাকুন।",
                             fontSize = 12.sp,
                             color = Color(0xFFCBD5E1),
                             textAlign = TextAlign.Center,
@@ -785,10 +901,8 @@ fun ChallengeItemCard(
                 }
             }
 
-            if (challenge.isCustom) {
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp))
-                }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -1216,8 +1330,8 @@ fun WaterTabContent(
     reminderEnabled: Boolean,
     reminderIntervalMins: Int,
     waterAutoMode: Boolean = true,
-    isBeforeOctober: Boolean = false,
-    daysUntilOctober: Int = 0,
+    isBeforeSeasonStart: Boolean = false,
+    daysUntilSeasonStart: Int = 0,
     previewUnlocked: Boolean = false,
     onTogglePreview: () -> Unit = {},
     onToggleAutoMode: (Boolean) -> Unit = {},
@@ -1242,9 +1356,11 @@ fun WaterTabContent(
     }
 
     if (showResetConfirmDialog) {
+        val dialogTitleColor = if (isLightMode) Color(0xFF0F172A) else Color.White
+        val dialogSubtitleColor = if (isLightMode) Color(0xFF475569) else Color(0xFFCBD5E1)
         AlertDialog(
             onDismissRequest = { showResetConfirmDialog = false },
-            containerColor = Color(0xFF16171E),
+            containerColor = if (isLightMode) Color.White else Color(0xFF0F172A),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.RestartAlt, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(24.dp))
@@ -1252,7 +1368,7 @@ fun WaterTabContent(
                     Text(
                         text = if (isBn) "পানি পানের হিসাব রিস্টার্ট করবেন?" else "Reset Today's Water Intake?",
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = dialogTitleColor,
                         fontSize = 16.sp
                     )
                 }
@@ -1260,7 +1376,7 @@ fun WaterTabContent(
             text = {
                 Text(
                     text = if (isBn) "আজকের সকল পানি পানের রেকর্ড মুছে হিসাব ০ ml এ নিয়ে যাওয়া হবে। আপনি কি নিশ্চিত?" else "This will clear today's water intake back to 0 ml. Are you sure?",
-                    color = Color(0xFFCBD5E1),
+                    color = dialogSubtitleColor,
                     fontSize = 13.sp
                 )
             },
@@ -1279,72 +1395,65 @@ fun WaterTabContent(
             dismissButton = {
                 OutlinedButton(
                     onClick = { showResetConfirmDialog = false },
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, if (isLightMode) Color(0xFFCBD5E1) else Color(0xFF475569))
                 ) {
-                    Text(if (isBn) "বাতিল" else "Cancel", color = Color.Gray)
+                    Text(if (isBn) "বাতিল" else "Cancel", color = dialogSubtitleColor)
                 }
             }
         )
     }
 
     if (showCustomWaterDialog) {
-        Dialog(onDismissRequest = { showCustomWaterDialog = false }) {
-            Card(
-                modifier = Modifier.fillMaxWidth().glassCard(cornerSize = 24.dp, glassAlpha = 0.98f),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF13151F)),
-                shape = RoundedCornerShape(24.dp)
+        val titleColor = winterArcDialogTitleColor(isLightMode)
+        val subtitleColor = winterArcDialogSubtitleColor(isLightMode)
+        WinterArcOpaqueDialog(onDismissRequest = { showCustomWaterDialog = false }) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                Text(
+                    text = if (isBn) "পানি পানের পরিমাণ লিখুন (ml)" else "Enter Water Intake (ml)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = titleColor
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = customAmountInput,
+                    onValueChange = { customAmountInput = it.filter { ch -> ch.isDigit() } },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = winterArcDialogTextFieldColors(isLightMode),
+                    placeholder = { Text("e.g. 250") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = if (isBn) "পানি পানের পরিমাণ লিখুন (ml)" else "Enter Water Intake (ml)",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    OutlinedTextField(
-                        value = customAmountInput,
-                        onValueChange = { customAmountInput = it.filter { ch -> ch.isDigit() } },
-                        singleLine = true,
+                    OutlinedButton(
+                        onClick = { showCustomWaterDialog = false },
                         shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color(0xFF00B4D8),
-                            unfocusedBorderColor = Color(0xFF334155),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
-                        placeholder = { Text("e.g. 250", color = Color.Gray) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        border = BorderStroke(1.dp, if (isLightMode) Color(0xFFCBD5E1) else Color(0xFF475569)),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        OutlinedButton(
-                            onClick = { showCustomWaterDialog = false },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(if (isBn) "বাতিল" else "Cancel", color = Color(0xFF94A3B8))
-                        }
-                        Button(
-                            onClick = {
-                                val amt = customAmountInput.toIntOrNull() ?: 250
-                                if (amt > 0) {
-                                    onAddWater(amt)
-                                }
-                                showCustomWaterDialog = false
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(if (isBn) "যোগ করুন" else "Add", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
+                        Text(if (isBn) "বাতিল" else "Cancel", color = subtitleColor)
+                    }
+                    Button(
+                        onClick = {
+                            val amt = customAmountInput.toIntOrNull() ?: 250
+                            if (amt > 0) {
+                                onAddWater(amt)
+                            }
+                            showCustomWaterDialog = false
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (isBn) "যোগ করুন" else "Add", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1441,8 +1550,8 @@ fun WaterTabContent(
             }
         }
 
-        // October 1 Lock Banner (সব অপশন লক থাকবে, অক্টোবর ১ তারিখ হলেই অটো আনলক হয়ে যাবে)
-        if (isBeforeOctober && !previewUnlocked) {
+        // November 1 Lock Banner (সব অপশন লক থাকবে, নভেম্বর ১ তারিখ হলেই অটো আনলক হয়ে যাবে)
+        if (isBeforeSeasonStart && !previewUnlocked) {
             item {
                 Card(
                     modifier = Modifier
@@ -1466,7 +1575,7 @@ fun WaterTabContent(
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = if (isBn) "🔒 পানি পান চ্যালেঞ্জ ১ অক্টোবর স্বয়ংক্রিয়ভাবে শুরু হবে" else "🔒 Water Challenge Unlocks Automatically on Oct 1",
+                            text = if (isBn) "🔒 পানি পান চ্যালেঞ্জ ১ নভেম্বর স্বয়ংক্রিয়ভাবে শুরু হবে" else "🔒 Water Challenge Unlocks Automatically on Nov 1",
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.Black,
                             color = Color(0xFFFFD54F),
@@ -1475,9 +1584,9 @@ fun WaterTabContent(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = if (isBn) {
-                                "সকাল ৫:০৫ থেকে রাত ১০:০০ পর্যন্ত প্রতিটি সময়ের পানি পানের অটো রুটিন ও নোটিফিকেশন সাজানো আছে। ১ অক্টোবর ভোর ৫:০৫ AM এ চ্যালেঞ্জটি স্বয়ংক্রিয়ভাবে সবার জন্য আনলক হয়ে যাবে! আর মাত্র $daysUntilOctober দিন বাকি।"
+                                "সকাল ৫:০৫ থেকে রাত ১০:০০ পর্যন্ত প্রতিটি সময়ের পানি পানের অটো রুটিন ও নোটিফিকেশন সাজানো আছে। ১ নভেম্বর ভোর ৫:০৫ AM এ চ্যালেঞ্জটি স্বয়ংক্রিয়ভাবে সবার জন্য আনলক হয়ে যাবে! আর মাত্র $daysUntilSeasonStart দিন বাকি।"
                             } else {
-                                "Smart schedule from 5:05 AM to 10:00 PM with auto notifications is prepared. It will unlock automatically on Oct 1 at 5:05 AM! Only $daysUntilOctober days remaining."
+                                "Smart schedule from 5:05 AM to 10:00 PM with auto notifications is prepared. It will unlock automatically on Nov 1 at 5:05 AM! Only $daysUntilSeasonStart days remaining."
                             },
                             fontSize = 11.5.sp,
                             color = Color(0xFFCBD5E1),
@@ -2172,7 +2281,7 @@ fun CalendarAnalysisTabContent(
                     ) {
                         AnalysisMetricPill(
                             title = if (isBn) "শুরু" else "Start",
-                            value = if (isBn) "১ অক্টোবর" else "Oct 1",
+                            value = if (isBn) "১ নভেম্বর" else "Nov 1",
                             color = Color(0xFFFFD54F),
                             modifier = Modifier.weight(1f)
                         )
@@ -2417,7 +2526,55 @@ fun isDateInPast(year: Int, month: Int, day: Int, todayCal: Calendar): Boolean {
     return checkCal.timeInMillis < todayCal.timeInMillis
 }
 
-// ------------------- DIALOGS -------------------
+// ------------------- DIALOGS (OPAQUE & HIGH-CONTRAST) -------------------
+
+@Composable
+private fun winterArcDialogTitleColor(isLightMode: Boolean): Color =
+    if (isLightMode) Color(0xFF0F172A) else Color.White
+
+@Composable
+private fun winterArcDialogSubtitleColor(isLightMode: Boolean): Color =
+    if (isLightMode) Color(0xFF475569) else Color(0xFFCBD5E1)
+
+@Composable
+private fun winterArcDialogTextFieldColors(isLightMode: Boolean) = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = if (isLightMode) Color(0xFF0F172A) else Color.White,
+    unfocusedTextColor = if (isLightMode) Color(0xFF0F172A) else Color.White,
+    cursorColor = Color(0xFF00B4D8),
+    focusedBorderColor = Color(0xFF00B4D8),
+    unfocusedBorderColor = if (isLightMode) Color(0xFF94A3B8) else Color(0xFF475569),
+    focusedLabelColor = if (isLightMode) Color(0xFF0284C7) else Color(0xFF38BDF8),
+    unfocusedLabelColor = if (isLightMode) Color(0xFF475569) else Color(0xFFCBD5E1),
+    focusedPlaceholderColor = if (isLightMode) Color(0xFF64748B) else Color(0xFF94A3B8),
+    unfocusedPlaceholderColor = if (isLightMode) Color(0xFF64748B) else Color(0xFF94A3B8),
+    focusedContainerColor = if (isLightMode) Color(0xFFF8FAFC) else Color(0xFF1E293B),
+    unfocusedContainerColor = if (isLightMode) Color(0xFFF8FAFC) else Color(0xFF1E293B)
+)
+
+@Composable
+private fun WinterArcOpaqueDialog(
+    onDismissRequest: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val isLightMode = GlassTheme.isLightMode.value
+    val containerColor = if (isLightMode) Color.White else Color(0xFF0F172A)
+    val borderColor = if (isLightMode) Color(0xFFCBD5E1) else Color(0xFF334155)
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = true)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = containerColor,
+            tonalElevation = 0.dp,
+            shadowElevation = 16.dp,
+            border = BorderStroke(1.dp, borderColor)
+        ) {
+            content()
+        }
+    }
+}
 
 @Composable
 fun TimelineModeDialog(
@@ -2425,53 +2582,54 @@ fun TimelineModeDialog(
     onDismiss: () -> Unit,
     onSelectMode: (String, Long) -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .glassCard(cornerSize = 24.dp, glassAlpha = 0.98f),
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Tune, contentDescription = null, tint = Color(0xFF00B4D8))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Winter Arc সময়সীমা নির্ধারণ", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = "আপনি কত দিনের উইন্টার আর্ক চ্যালেঞ্জ নিতে চান তা বেছে নিন:",
-                    fontSize = 12.sp,
-                    color = Color(0xFF94A3B8)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+    val isLightMode = GlassTheme.isLightMode.value
+    val titleColor = winterArcDialogTitleColor(isLightMode)
+    val subtitleColor = winterArcDialogSubtitleColor(isLightMode)
 
-                TimelineOptionRow(
-                    title = "🏆 স্ট্যান্ডার্ড ৯০ দিন (1 Oct - 31 Dec)",
-                    subtitle = "ক্লাসিক ৩ মাসের চরম আত্মউন্নয়ন চ্যালেঞ্জ",
-                    isSelected = currentMode == "90_days",
-                    onClick = { onSelectMode("90_days", 0L) }
-                )
+    WinterArcOpaqueDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Tune, contentDescription = null, tint = Color(0xFF00B4D8))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Winter Arc সময়সীমা নির্ধারণ", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = titleColor)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "আপনি কত দিনের উইন্টার আর্ক চ্যালেঞ্জ নিতে চান তা বেছে নিন:",
+                fontSize = 12.sp,
+                color = subtitleColor
+            )
+            Spacer(modifier = Modifier.height(12.dp))
 
-                Spacer(modifier = Modifier.height(8.dp))
+            TimelineOptionRow(
+                title = "🏆 স্ট্যান্ডার্ড ফেজ (1 Nov - 31 Dec)",
+                subtitle = "নভেম্বর থেকে ডিসেম্বর পর্যন্ত ক্লাসিক ৬১ দিনের আত্মউন্নয়ন চ্যালেঞ্জ",
+                isSelected = currentMode == "90_days",
+                isLightMode = isLightMode,
+                onClick = { onSelectMode("90_days", 0L) }
+            )
 
-                TimelineOptionRow(
-                    title = "❄️ ফুল উইন্টার আর্ক (1 Oct - 28 Feb)",
-                    subtitle = "পুরো শীতকাল ও ফেব্রুয়ারি মাস পর্যন্ত ১৫০ দিনের গভীর রূপান্তর",
-                    isSelected = currentMode == "150_days",
-                    onClick = { onSelectMode("150_days", 0L) }
-                )
+            Spacer(modifier = Modifier.height(8.dp))
 
-                Spacer(modifier = Modifier.height(14.dp))
+            TimelineOptionRow(
+                title = "❄️ ফুল উইন্টার আর্ক (1 Nov - 28 Feb)",
+                subtitle = "পুরো শীতকাল (১ নভেম্বর থেকে ফেব্রুয়ারি শেষ) পর্যন্ত গভীর রূপান্তর",
+                isSelected = currentMode == "150_days",
+                isLightMode = isLightMode,
+                onClick = { onSelectMode("150_days", 0L) }
+            )
 
-                Button(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2A2D3A)),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().height(40.dp)
-                ) {
-                    Text("বন্ধ করুন", color = Color.White, fontSize = 12.sp)
-                }
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isLightMode) Color(0xFFE2E8F0) else Color(0xFF1E293B)
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().height(42.dp)
+            ) {
+                Text("বন্ধ করুন", color = titleColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -2482,25 +2640,36 @@ fun TimelineOptionRow(
     title: String,
     subtitle: String,
     isSelected: Boolean,
+    isLightMode: Boolean = GlassTheme.isLightMode.value,
     onClick: () -> Unit
 ) {
+    val unselectedBg = if (isLightMode) Color(0xFFF8FAFC) else Color(0xFF1E293B)
+    val unselectedBorder = if (isLightMode) Color(0xFFCBD5E1) else Color(0xFF334155)
+    val defaultTitleColor = if (isLightMode) Color(0xFF0F172A) else Color.White
+    val subtitleColor = if (isLightMode) Color(0xFF475569) else Color(0xFFCBD5E1)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
-            .background(if (isSelected) Color(0xFF00B4D8).copy(alpha = 0.2f) else Color(0xFF202129))
+            .background(if (isSelected) Color(0xFF00B4D8).copy(alpha = 0.18f) else unselectedBg)
             .border(
                 1.dp,
-                if (isSelected) Color(0xFF00B4D8) else Color(0xFF2E303C),
+                if (isSelected) Color(0xFF00B4D8) else unselectedBorder,
                 RoundedCornerShape(18.dp)
             )
             .padding(12.dp)
     ) {
         Column {
-            Text(text = title, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = if (isSelected) Color(0xFF00B4D8) else Color.White)
+            Text(
+                text = title,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp,
+                color = if (isSelected) (if (isLightMode) Color(0xFF0284C7) else Color(0xFF38BDF8)) else defaultTitleColor
+            )
             Spacer(modifier = Modifier.height(2.dp))
-            Text(text = subtitle, fontSize = 11.sp, color = Color(0xFF94A3B8))
+            Text(text = subtitle, fontSize = 11.sp, color = subtitleColor)
         }
     }
 }
@@ -2512,68 +2681,74 @@ fun EditChallengeTimeDialog(
     onSave: (String, String) -> Unit
 ) {
     val context = LocalContext.current
+    val isLightMode = GlassTheme.isLightMode.value
+    val titleColor = winterArcDialogTitleColor(isLightMode)
+    val subtitleColor = winterArcDialogSubtitleColor(isLightMode)
+    val fieldColors = winterArcDialogTextFieldColors(isLightMode)
     var timeText by remember { mutableStateOf(challenge.targetTime) }
     var valueText by remember { mutableStateOf(challenge.customValue) }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier.fillMaxWidth().glassCard(cornerSize = 24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("চ্যালেঞ্জের সময় ও লক্ষ্য কাস্টমাইজ", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(challenge.title, fontSize = 11.5.sp, color = Color(0xFF00B4D8), maxLines = 2)
-                Spacer(modifier = Modifier.height(12.dp))
+    WinterArcOpaqueDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Text("চ্যালেঞ্জের সময় ও লক্ষ্য কাস্টমাইজ", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = titleColor)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                challenge.title,
+                fontSize = 11.5.sp,
+                color = if (isLightMode) Color(0xFF0284C7) else Color(0xFF38BDF8),
+                maxLines = 2
+            )
+            Spacer(modifier = Modifier.height(12.dp))
 
-                OutlinedTextField(
-                    value = timeText,
-                    onValueChange = { timeText = it },
-                    label = { Text("নির্ধারিত সময় (যেমন: 05:30 AM)") },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = {
-                        IconButton(onClick = {
-                            val cal = Calendar.getInstance()
-                            TimePickerDialog(
-                                context,
-                                { _, h, m ->
-                                    val ampm = if (h >= 12) "PM" else "AM"
-                                    val h12 = if (h % 12 == 0) 12 else h % 12
-                                    timeText = String.format(Locale.US, "%02d:%02d %s", h12, m, ampm)
-                                },
-                                cal.get(Calendar.HOUR_OF_DAY),
-                                cal.get(Calendar.MINUTE),
-                                false
-                            ).show()
-                        }) {
-                            Icon(Icons.Filled.AccessTime, contentDescription = null, tint = Color(0xFF00B4D8))
-                        }
+            OutlinedTextField(
+                value = timeText,
+                onValueChange = { timeText = it },
+                label = { Text("নির্ধারিত সময় (যেমন: 05:30 AM)") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                trailingIcon = {
+                    IconButton(onClick = {
+                        val cal = Calendar.getInstance()
+                        TimePickerDialog(
+                            context,
+                            { _, h, m ->
+                                val ampm = if (h >= 12) "PM" else "AM"
+                                val h12 = if (h % 12 == 0) 12 else h % 12
+                                timeText = String.format(Locale.US, "%02d:%02d %s", h12, m, ampm)
+                            },
+                            cal.get(Calendar.HOUR_OF_DAY),
+                            cal.get(Calendar.MINUTE),
+                            false
+                        ).show()
+                    }) {
+                        Icon(Icons.Filled.AccessTime, contentDescription = "Pick time", tint = Color(0xFF00B4D8))
                     }
-                )
+                }
+            )
 
-                Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(
-                    value = valueText,
-                    onValueChange = { valueText = it },
-                    label = { Text("টার্গেট মাত্রা (যেমন: 100 pushups বা 3 km)") },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
+            OutlinedTextField(
+                value = valueText,
+                onValueChange = { valueText = it },
+                label = { Text("টার্গেট মাত্রা (যেমন: 100 pushups বা 3 km)") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
 
-                Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(onClick = onDismiss) { Text("বাতিল", color = Color.Gray) }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = { onSave(timeText, valueText) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
-                    ) {
-                        Text("সংরক্ষণ", color = Color.White)
-                    }
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onDismiss) { Text("বাতিল", color = subtitleColor) }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = { onSave(timeText, valueText) },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
+                ) {
+                    Text("সংরক্ষণ", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -2585,70 +2760,73 @@ fun AddCustomChallengeDialog(
     onDismiss: () -> Unit,
     onAdd: (String, String, String, String, String) -> Unit
 ) {
+    val isLightMode = GlassTheme.isLightMode.value
+    val titleColor = winterArcDialogTitleColor(isLightMode)
+    val subtitleColor = winterArcDialogSubtitleColor(isLightMode)
+    val fieldColors = winterArcDialogTextFieldColors(isLightMode)
     var title by remember { mutableStateOf("") }
     var subtitle by remember { mutableStateOf("") }
     var time by remember { mutableStateOf("06:00 AM") }
     var customVal by remember { mutableStateOf("") }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier.fillMaxWidth().glassCard(cornerSize = 24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("নতুন উইন্টার আর্ক চ্যালেঞ্জ যোগ করুন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Spacer(modifier = Modifier.height(10.dp))
+    WinterArcOpaqueDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Text("নতুন উইন্টার আর্ক চ্যালেঞ্জ যোগ করুন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = titleColor)
+            Spacer(modifier = Modifier.height(10.dp))
 
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("চ্যালেঞ্জের নাম *") },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("চ্যালেঞ্জের নাম *") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(
-                    value = subtitle,
-                    onValueChange = { subtitle = it },
-                    label = { Text("সংক্ষিপ্ত বিবরণ *") },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
+                value = subtitle,
+                onValueChange = { subtitle = it },
+                label = { Text("সংক্ষিপ্ত বিবরণ *") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(
-                    value = time,
-                    onValueChange = { time = it },
-                    label = { Text("সময় (যেমন: 06:00 AM)") },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
+                value = time,
+                onValueChange = { time = it },
+                label = { Text("সময় (যেমন: 06:00 AM)") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(
-                    value = customVal,
-                    onValueChange = { customVal = it },
-                    label = { Text("লক্ষ্য মাত্রা (ঐচ্ছিক)") },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(14.dp))
+            OutlinedTextField(
+                value = customVal,
+                onValueChange = { customVal = it },
+                label = { Text("লক্ষ্য মাত্রা (ঐচ্ছিক)") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(14.dp))
 
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(onClick = onDismiss) { Text("বাতিল", color = Color.Gray) }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            if (title.isNotBlank()) {
-                                onAdd(title, subtitle, "custom", time, customVal)
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
-                    ) {
-                        Text("যোগ করুন", color = Color.White)
-                    }
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onDismiss) { Text("বাতিল", color = subtitleColor) }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            onAdd(title, subtitle, "custom", time, customVal)
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
+                ) {
+                    Text("যোগ করুন", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -2660,73 +2838,76 @@ fun AddWorkoutItemDialog(
     onDismiss: () -> Unit,
     onAdd: (String, Int, String, String) -> Unit
 ) {
+    val isLightMode = GlassTheme.isLightMode.value
+    val titleColor = winterArcDialogTitleColor(isLightMode)
+    val subtitleColor = winterArcDialogSubtitleColor(isLightMode)
+    val fieldColors = winterArcDialogTextFieldColors(isLightMode)
     var name by remember { mutableStateOf("") }
     var setsText by remember { mutableStateOf("3") }
     var repsText by remember { mutableStateOf("15 reps") }
     var timeText by remember { mutableStateOf("07:00 AM") }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier.fillMaxWidth().glassCard(cornerSize = 24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("নতুন ব্যায়াম কাস্টমাইজ করুন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("নির্ধারিত সময়ে ফোনে স্বয়ংক্রিয় অ্যালার্ম আসবে", fontSize = 11.sp, color = Color(0xFF94A3B8))
-                Spacer(modifier = Modifier.height(10.dp))
+    WinterArcOpaqueDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Text("নতুন ব্যায়াম কাস্টমাইজ করুন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = titleColor)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("নির্ধারিত সময়ে ফোনে স্বয়ংক্রিয় অ্যালার্ম আসবে", fontSize = 11.sp, color = subtitleColor)
+            Spacer(modifier = Modifier.height(10.dp))
 
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("ব্যায়ামের নাম (যেমন: পুশ-আপ, ডাম্বেল)") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("ব্যায়ামের নাম (যেমন: পুশ-আপ, ডাম্বেল)") },
+                    value = setsText,
+                    onValueChange = { setsText = it },
+                    label = { Text("সেট সংখ্যা") },
+                    colors = fieldColors,
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = setsText,
-                        onValueChange = { setsText = it },
-                        label = { Text("সেট সংখ্যা") },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = repsText,
-                        onValueChange = { repsText = it },
-                        label = { Text("র্যাপস / সময়") },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1.4f)
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-
                 OutlinedTextField(
-                    value = timeText,
-                    onValueChange = { timeText = it },
-                    label = { Text("সময় (যেমন: 07:00 AM)") },
+                    value = repsText,
+                    onValueChange = { repsText = it },
+                    label = { Text("র্যাপস / সময়") },
+                    colors = fieldColors,
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.weight(1.4f)
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+            }
+            Spacer(modifier = Modifier.height(8.dp))
 
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(onClick = onDismiss) { Text("বাতিল", color = Color.Gray) }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            val sets = setsText.toIntOrNull() ?: 3
-                            if (name.isNotBlank()) {
-                                onAdd(name, sets, repsText, timeText)
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
-                    ) {
-                        Text("সংরক্ষণ", color = Color.White)
-                    }
+            OutlinedTextField(
+                value = timeText,
+                onValueChange = { timeText = it },
+                label = { Text("সময় (যেমন: 07:00 AM)") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onDismiss) { Text("বাতিল", color = subtitleColor) }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        val sets = setsText.toIntOrNull() ?: 3
+                        if (name.isNotBlank()) {
+                            onAdd(name, sets, repsText, timeText)
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
+                ) {
+                    Text("সংরক্ষণ", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -2739,6 +2920,10 @@ fun AddDayTaskDialog(
     onAdd: (String, String, String, Int, Int) -> Unit
 ) {
     val context = LocalContext.current
+    val isLightMode = GlassTheme.isLightMode.value
+    val titleColor = winterArcDialogTitleColor(isLightMode)
+    val subtitleColor = winterArcDialogSubtitleColor(isLightMode)
+    val fieldColors = winterArcDialogTextFieldColors(isLightMode)
     var title by remember { mutableStateOf("") }
     var selectedHour by remember { mutableIntStateOf(6) }
     var selectedMinute by remember { mutableIntStateOf(0) }
@@ -2750,91 +2935,102 @@ fun AddDayTaskDialog(
     }
     var isTomorrow by remember { mutableStateOf(true) }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier.fillMaxWidth().glassCard(cornerSize = 24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("আগামীকালের রুটিন টাস্ক ও নোটিফিকেশন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Spacer(modifier = Modifier.height(10.dp))
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = if (isLightMode) Color(0xFFF1F5F9) else Color(0xFF1E293B),
+        labelColor = if (isLightMode) Color(0xFF334155) else Color(0xFFCBD5E1),
+        selectedContainerColor = Color(0xFF00B4D8).copy(alpha = 0.20f),
+        selectedLabelColor = if (isLightMode) Color(0xFF0284C7) else Color(0xFF38BDF8)
+    )
 
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("কাজের বিবরণ (যেমন: ফজর ও রানিং)") },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+    WinterArcOpaqueDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Text("আগামীকালের রুটিন টাস্ক ও নোটিফিকেশন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = titleColor)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("কাজের বিবরণ (যেমন: ফজর ও রানিং)") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = {
+                    TimePickerDialog(
+                        context,
+                        { _, h, m ->
+                            selectedHour = h
+                            selectedMinute = m
+                            val ampm = if (h >= 12) "PM" else "AM"
+                            val h12 = if (h % 12 == 0) 12 else h % 12
+                            timeFormatted = String.format(Locale.US, "%02d:%02d %s", h12, m, ampm)
+                        },
+                        selectedHour,
+                        selectedMinute,
+                        false
+                    ).show()
+                },
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, if (isLightMode) Color(0xFF94A3B8) else Color(0xFF475569)),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Icon(Icons.Filled.AccessTime, contentDescription = null, tint = Color(0xFF00B4D8), modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    "অ্যালার্ট সময়: $timeFormatted",
+                    fontWeight = FontWeight.Bold,
+                    color = if (isLightMode) Color(0xFF0284C7) else Color(0xFF38BDF8),
+                    fontSize = 12.sp
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+            }
 
-                OutlinedButton(
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = isTomorrow,
                     onClick = {
-                        TimePickerDialog(
-                            context,
-                            { _, h, m ->
-                                selectedHour = h
-                                selectedMinute = m
-                                val ampm = if (h >= 12) "PM" else "AM"
-                                val h12 = if (h % 12 == 0) 12 else h % 12
-                                timeFormatted = String.format(Locale.US, "%02d:%02d %s", h12, m, ampm)
-                            },
-                            selectedHour,
-                            selectedMinute,
-                            false
-                        ).show()
+                        isTomorrow = true
+                        val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 1) }
+                        targetDateStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(c.time)
                     },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                    label = { Text("আগামীকাল (Tomorrow)", fontSize = 11.sp) },
+                    colors = chipColors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = !isTomorrow,
+                    onClick = {
+                        isTomorrow = false
+                        val c = Calendar.getInstance()
+                        targetDateStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(c.time)
+                    },
+                    label = { Text("আজকে (Today)", fontSize = 11.sp) },
+                    colors = chipColors,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onDismiss) { Text("বাতিল", color = subtitleColor) }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            onAdd(title, timeFormatted, targetDateStr, selectedHour, selectedMinute)
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
                 ) {
-                    Icon(Icons.Filled.AccessTime, contentDescription = null, tint = Color(0xFF00B4D8), modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("অ্যালার্ট সময়: $timeFormatted", fontWeight = FontWeight.Bold, color = Color(0xFF00B4D8), fontSize = 12.sp)
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = isTomorrow,
-                        onClick = {
-                            isTomorrow = true
-                            val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 1) }
-                            targetDateStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(c.time)
-                        },
-                        label = { Text("আগামীকাল (Tomorrow)", fontSize = 11.sp) },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = !isTomorrow,
-                        onClick = {
-                            isTomorrow = false
-                            val c = Calendar.getInstance()
-                            targetDateStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(c.time)
-                        },
-                        label = { Text("আজকে (Today)", fontSize = 11.sp) },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(onClick = onDismiss) { Text("বাতিল", color = Color.Gray) }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            if (title.isNotBlank()) {
-                                onAdd(title, timeFormatted, targetDateStr, selectedHour, selectedMinute)
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
-                    ) {
-                        Text("অ্যালার্ম সেট করুন", color = Color.White)
-                    }
+                    Text("অ্যালার্ম সেট করুন", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -2848,91 +3044,94 @@ fun EditWorkoutItemDialog(
     onSave: (WinterArcWorkoutItem) -> Unit
 ) {
     val context = LocalContext.current
+    val isLightMode = GlassTheme.isLightMode.value
+    val titleColor = winterArcDialogTitleColor(isLightMode)
+    val subtitleColor = winterArcDialogSubtitleColor(isLightMode)
+    val fieldColors = winterArcDialogTextFieldColors(isLightMode)
     var name by remember { mutableStateOf(workout.name) }
     var setsText by remember { mutableStateOf(workout.sets.toString()) }
     var repsText by remember { mutableStateOf(workout.repsOrDuration) }
     var timeText by remember { mutableStateOf(workout.targetTime) }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier.fillMaxWidth().glassCard(cornerSize = 24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("ব্যায়াম এডিট করুন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("সেট, র্যাপস ও অ্যালার্মের সময় পরিবর্তন করুন", fontSize = 11.sp, color = Color(0xFF94A3B8))
-                Spacer(modifier = Modifier.height(10.dp))
+    WinterArcOpaqueDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Text("ব্যায়াম এডিট করুন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = titleColor)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("সেট, র্যাপস ও অ্যালার্মের সময় পরিবর্তন করুন", fontSize = 11.sp, color = subtitleColor)
+            Spacer(modifier = Modifier.height(10.dp))
 
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("ব্যায়ামের নাম") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("ব্যায়ামের নাম") },
+                    value = setsText,
+                    onValueChange = { setsText = it },
+                    label = { Text("সেট সংখ্যা") },
+                    colors = fieldColors,
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = repsText,
+                    onValueChange = { repsText = it },
+                    label = { Text("র্যাপস / সময়") },
+                    colors = fieldColors,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1.4f)
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = setsText,
-                        onValueChange = { setsText = it },
-                        label = { Text("সেট সংখ্যা") },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = repsText,
-                        onValueChange = { repsText = it },
-                        label = { Text("র্যাপস / সময়") },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1.4f)
-                    )
+            OutlinedTextField(
+                value = timeText,
+                onValueChange = { timeText = it },
+                label = { Text("সময় (যেমন: 07:00 AM)") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                trailingIcon = {
+                    IconButton(onClick = {
+                        val cal = Calendar.getInstance()
+                        TimePickerDialog(
+                            context,
+                            { _, h, m ->
+                                val ampm = if (h >= 12) "PM" else "AM"
+                                val h12 = if (h % 12 == 0) 12 else h % 12
+                                timeText = String.format(Locale.US, "%02d:%02d %s", h12, m, ampm)
+                            },
+                            cal.get(Calendar.HOUR_OF_DAY),
+                            cal.get(Calendar.MINUTE),
+                            false
+                        ).show()
+                    }) {
+                        Icon(Icons.Filled.AccessTime, contentDescription = "Pick time", tint = Color(0xFF00B4D8))
+                    }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+            )
+            Spacer(modifier = Modifier.height(14.dp))
 
-                OutlinedTextField(
-                    value = timeText,
-                    onValueChange = { timeText = it },
-                    label = { Text("সময় (যেমন: 07:00 AM)") },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = {
-                        IconButton(onClick = {
-                            val cal = Calendar.getInstance()
-                            TimePickerDialog(
-                                context,
-                                { _, h, m ->
-                                    val ampm = if (h >= 12) "PM" else "AM"
-                                    val h12 = if (h % 12 == 0) 12 else h % 12
-                                    timeText = String.format(Locale.US, "%02d:%02d %s", h12, m, ampm)
-                                },
-                                cal.get(Calendar.HOUR_OF_DAY),
-                                cal.get(Calendar.MINUTE),
-                                false
-                            ).show()
-                        }) {
-                            Icon(Icons.Filled.AccessTime, contentDescription = null, tint = Color(0xFF00B4D8))
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onDismiss) { Text("বাতিল", color = subtitleColor) }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        val sets = setsText.toIntOrNull() ?: workout.sets
+                        if (name.isNotBlank()) {
+                            onSave(workout.copy(name = name, sets = sets, repsOrDuration = repsText, targetTime = timeText))
                         }
-                    }
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(onClick = onDismiss) { Text("বাতিল", color = Color.Gray) }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            val sets = setsText.toIntOrNull() ?: workout.sets
-                            if (name.isNotBlank()) {
-                                onSave(workout.copy(name = name, sets = sets, repsOrDuration = repsText, targetTime = timeText))
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
-                    ) {
-                        Text("সংরক্ষণ", color = Color.White)
-                    }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
+                ) {
+                    Text("সংরক্ষণ", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -2946,70 +3145,76 @@ fun EditDayTaskDialog(
     onSave: (WinterArcDayTask, Int, Int) -> Unit
 ) {
     val context = LocalContext.current
+    val isLightMode = GlassTheme.isLightMode.value
+    val titleColor = winterArcDialogTitleColor(isLightMode)
+    val subtitleColor = winterArcDialogSubtitleColor(isLightMode)
+    val fieldColors = winterArcDialogTextFieldColors(isLightMode)
     var title by remember { mutableStateOf(task.title) }
     var selectedHour by remember { mutableIntStateOf(6) }
     var selectedMinute by remember { mutableIntStateOf(0) }
     var timeFormatted by remember { mutableStateOf(task.scheduledTime) }
     var targetDateStr by remember { mutableStateOf(task.targetDate) }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier.fillMaxWidth().glassCard(cornerSize = 24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("রুটিন টাস্ক এডিট করুন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Spacer(modifier = Modifier.height(10.dp))
+    WinterArcOpaqueDialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Text("রুটিন টাস্ক এডিট করুন", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = titleColor)
+            Spacer(modifier = Modifier.height(10.dp))
 
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("কাজের বিবরণ") },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("কাজের বিবরণ") },
+                colors = fieldColors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedButton(
-                    onClick = {
-                        TimePickerDialog(
-                            context,
-                            { _, h, m ->
-                                selectedHour = h
-                                selectedMinute = m
-                                val ampm = if (h >= 12) "PM" else "AM"
-                                val h12 = if (h % 12 == 0) 12 else h % 12
-                                timeFormatted = String.format(Locale.US, "%02d:%02d %s", h12, m, ampm)
-                            },
-                            selectedHour,
-                            selectedMinute,
-                            false
-                        ).show()
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().height(44.dp)
-                ) {
-                    Icon(Icons.Filled.AccessTime, contentDescription = null, tint = Color(0xFF00B4D8), modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("অ্যালার্ট সময়: $timeFormatted", fontWeight = FontWeight.Bold, color = Color(0xFF00B4D8), fontSize = 12.sp)
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(onClick = onDismiss) { Text("বাতিল", color = Color.Gray) }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            if (title.isNotBlank()) {
-                                onSave(task.copy(title = title, scheduledTime = timeFormatted, targetDate = targetDateStr), selectedHour, selectedMinute)
-                            }
+            OutlinedButton(
+                onClick = {
+                    TimePickerDialog(
+                        context,
+                        { _, h, m ->
+                            selectedHour = h
+                            selectedMinute = m
+                            val ampm = if (h >= 12) "PM" else "AM"
+                            val h12 = if (h % 12 == 0) 12 else h % 12
+                            timeFormatted = String.format(Locale.US, "%02d:%02d %s", h12, m, ampm)
                         },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
-                    ) {
-                        Text("সংরক্ষণ", color = Color.White)
-                    }
+                        selectedHour,
+                        selectedMinute,
+                        false
+                    ).show()
+                },
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, if (isLightMode) Color(0xFF94A3B8) else Color(0xFF475569)),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Icon(Icons.Filled.AccessTime, contentDescription = null, tint = Color(0xFF00B4D8), modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    "অ্যালার্ট সময়: $timeFormatted",
+                    fontWeight = FontWeight.Bold,
+                    color = if (isLightMode) Color(0xFF0284C7) else Color(0xFF38BDF8),
+                    fontSize = 12.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onDismiss) { Text("বাতিল", color = subtitleColor) }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            onSave(task.copy(title = title, scheduledTime = timeFormatted, targetDate = targetDateStr), selectedHour, selectedMinute)
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B4D8))
+                ) {
+                    Text("সংরক্ষণ", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -3090,13 +3295,21 @@ data class ArcDaysInfo(
     val currentDay: Int,
     val totalDays: Int,
     val durationLabel: String,
-    val isBeforeOctober: Boolean,
-    val daysUntilOctober: Int
+    val isBeforeSeasonStart: Boolean,
+    val daysUntilSeasonStart: Int
 )
 
-fun calculateArcDays(timelineMode: String): ArcDaysInfo {
+fun calculateArcDays(timelineMode: String, now: Calendar = Calendar.getInstance()): ArcDaysInfo {
+    val nowMonth = now.get(Calendar.MONTH)
+    val seasonStartYear = if (nowMonth <= Calendar.FEBRUARY) {
+        now.get(Calendar.YEAR) - 1
+    } else {
+        now.get(Calendar.YEAR)
+    }
+
     val startCal = Calendar.getInstance().apply {
-        set(Calendar.MONTH, Calendar.OCTOBER)
+        set(Calendar.YEAR, seasonStartYear)
+        set(Calendar.MONTH, Calendar.NOVEMBER)
         set(Calendar.DAY_OF_MONTH, 1)
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
@@ -3104,29 +3317,48 @@ fun calculateArcDays(timelineMode: String): ArcDaysInfo {
         set(Calendar.MILLISECOND, 0)
     }
 
-    val totalDays = if (timelineMode == "150_days") 150 else 90
-    val label = if (timelineMode == "150_days") "150 Days Arctic Arc (End of Feb)" else "90 Days Winter Arc (End of Dec)"
+    val endCal = Calendar.getInstance().apply {
+        if (timelineMode == "150_days") {
+            set(Calendar.YEAR, seasonStartYear + 1)
+            set(Calendar.MONTH, Calendar.FEBRUARY)
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+        } else {
+            set(Calendar.YEAR, seasonStartYear)
+            set(Calendar.MONTH, Calendar.DECEMBER)
+            set(Calendar.DAY_OF_MONTH, 31)
+        }
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 999)
+    }
 
-    val now = Calendar.getInstance()
+    val dayMs = 1000L * 60L * 60L * 24L
+    val totalDays = (((endCal.timeInMillis - startCal.timeInMillis) / dayMs) + 1).toInt().coerceAtLeast(1)
+    val label = if (timelineMode == "150_days") {
+        "Full Winter Arc (Nov 1 - End of Feb)"
+    } else {
+        "Standard Winter Arc (Nov 1 - Dec 31)"
+    }
+
     val diffMs = now.timeInMillis - startCal.timeInMillis
-
-    val isBeforeOctober = diffMs < 0
-    val daysUntilOctober = if (isBeforeOctober) {
+    val isBeforeSeasonStart = diffMs < 0
+    val daysUntilSeasonStart = if (isBeforeSeasonStart) {
         val remainingMs = startCal.timeInMillis - now.timeInMillis
-        ((remainingMs / (1000 * 60 * 60 * 24)) + 1).toInt()
+        ((remainingMs / dayMs) + 1).toInt()
     } else 0
 
-    val currentDay = if (isBeforeOctober) {
+    val currentDay = if (isBeforeSeasonStart) {
         1
     } else {
-        ((diffMs / (1000 * 60 * 60 * 24)) + 1).toInt().coerceIn(1, totalDays)
+        ((diffMs / dayMs) + 1).toInt().coerceIn(1, totalDays)
     }
 
     return ArcDaysInfo(
         currentDay = currentDay,
         totalDays = totalDays,
         durationLabel = label,
-        isBeforeOctober = isBeforeOctober,
-        daysUntilOctober = daysUntilOctober
+        isBeforeSeasonStart = isBeforeSeasonStart,
+        daysUntilSeasonStart = daysUntilSeasonStart
     )
 }

@@ -92,6 +92,9 @@ interface WinterArcDao {
     @Query("SELECT * FROM winter_arc_workouts ORDER BY isCompleted ASC, id ASC")
     suspend fun getWorkoutsList(): List<WinterArcWorkoutItem>
 
+    @Query("SELECT * FROM winter_arc_workouts WHERE id = :id LIMIT 1")
+    suspend fun getWorkoutById(id: Int): WinterArcWorkoutItem?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWorkout(item: WinterArcWorkoutItem): Long
 
@@ -100,6 +103,15 @@ interface WinterArcDao {
 
     @Query("DELETE FROM winter_arc_workouts WHERE id = :id")
     suspend fun deleteWorkout(id: Int)
+
+    @Query("UPDATE winter_arc_challenges SET isCompleted = 0, completedDate = ''")
+    suspend fun resetAllChallengesCompletion()
+
+    @Query("UPDATE winter_arc_workouts SET isCompleted = 0")
+    suspend fun resetAllWorkoutsCompletion()
+
+    @Query("UPDATE winter_arc_day_tasks SET isCompleted = 0")
+    suspend fun resetAllDayTasksCompletion()
 
     @Query("SELECT * FROM winter_arc_day_tasks ORDER BY isCompleted ASC, scheduledTime ASC")
     fun getAllDayTasks(): Flow<List<WinterArcDayTask>>

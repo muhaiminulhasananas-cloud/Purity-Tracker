@@ -9,11 +9,14 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -24,13 +27,55 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 
+/**
+ * Winter Arc is active yearly from November 1 through February 28 (February 29 in leap years).
+ * Returns false from March 1 through October 31.
+ */
+fun isWinterArcSeason(calendar: Calendar = Calendar.getInstance()): Boolean {
+    val month = calendar.get(Calendar.MONTH)
+    val day = calendar.get(Calendar.DAY_OF_MONTH)
+    return when (month) {
+        Calendar.NOVEMBER, Calendar.DECEMBER, Calendar.JANUARY -> true
+        Calendar.FEBRUARY -> day in 1..calendar.getActualMaximum(Calendar.DAY_OF_MONTH)
+        else -> false
+    }
+}
+
+/**
+ * Returns the active season identifier (e.g. "2026-2027") during Nov 1 - Feb 28/29, or null out of season.
+ */
+fun getCurrentWinterArcSeasonId(calendar: Calendar = Calendar.getInstance()): String? {
+    if (!isWinterArcSeason(calendar)) return null
+    val year = calendar.get(Calendar.YEAR)
+    val month = calendar.get(Calendar.MONTH)
+    return if (month == Calendar.NOVEMBER || month == Calendar.DECEMBER) {
+        "$year-${year + 1}"
+    } else {
+        "${year - 1}-$year"
+    }
+}
+
 class WinterArcViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val dao = AppDatabase.getDatabase(context).winterArcDao()
     private val prefs = context.getSharedPreferences("winter_arc_prefs", Context.MODE_PRIVATE)
+    private val syncMutex = Mutex()
+    private val initJob: Job
 
     private var authListener: FirebaseAuth.AuthStateListener? = null
     private var snapshotListener: com.google.firebase.firestore.ListenerRegistration? = null
+    @Volatile
+    private var lastSyncedMutationTs: Long = 0L
+
+    companion object {
+        private const val PREF_DEFAULTS_SEEDED = "winter_arc_defaults_seeded_v1"
+        private const val PREF_LAST_SEASON_ID = "last_winter_arc_season"
+        private const val PREF_DELETED_CHALLENGE_IDS = "deleted_challenge_ids"
+        private const val PREF_DELETED_WORKOUT_IDS = "deleted_workout_ids"
+        private const val PREF_DELETED_TASK_IDS = "deleted_task_ids"
+        private const val PREF_PENDING_CLOUD_SYNC = "pending_cloud_sync"
+        private const val PREF_LOCAL_LAST_MUTATION_AT = "local_last_mutation_at"
+    }
 
     val challenges = dao.getAllChallenges()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -80,23 +125,40 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     val customTargetDateMs = _customTargetDateMs.asStateFlow()
 
     init {
-        initializeDefaultChallengesIfEmpty()
-        initializeDefaultWorkoutsIfEmpty()
-        seedCalendarHistoryIfEmpty()
-        if (_arcNotificationsEnabled.value) {
-            if (_waterReminderEnabled.value) {
-                scheduleAllSmartWaterSlots()
+        initJob = viewModelScope.launch(Dispatchers.IO) {
+            seedDefaultsOnceInternal()
+            handleSeasonTransitionIfNeededInternal()
+            if (isWinterArcSeason()) {
+                seedCalendarHistoryIfEmptyInternal()
             }
-            scheduleAllWorkoutsAlarms()
-            scheduleAllTaskAlarms()
+            if (isWinterArcSeason() && _arcNotificationsEnabled.value) {
+                if (_waterReminderEnabled.value) {
+                    scheduleAllSmartWaterSlots()
+                }
+                scheduleWorkoutsListAlarms(dao.getWorkoutsList())
+                scheduleTasksListAlarms(dao.getDayTasksList())
+            } else if (!isWinterArcSeason()) {
+                cancelAllSmartWaterReminders()
+                cancelWorkoutsListAlarms(dao.getWorkoutsList())
+                cancelTasksListAlarms(dao.getDayTasksList())
+            }
+            if (prefs.getBoolean(PREF_PENDING_CLOUD_SYNC, false)) {
+                performSyncToCloudInternal()
+            }
         }
+
         val auth = FirebaseAuth.getInstance()
         if (auth.currentUser == null) {
             try {
                 auth.signInAnonymously().addOnCompleteListener { task ->
                     if (task.isSuccessful) {
                         syncFromCloud()
-                        syncToCloud()
+                        viewModelScope.launch(Dispatchers.IO) {
+                            initJob.join()
+                            if (prefs.getBoolean(PREF_PENDING_CLOUD_SYNC, false)) {
+                                performSyncToCloudInternal()
+                            }
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -107,12 +169,54 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
         authListener = FirebaseAuth.AuthStateListener { currentAuth ->
             if (currentAuth.currentUser != null) {
                 syncFromCloud()
-                syncToCloud()
+                viewModelScope.launch(Dispatchers.IO) {
+                    initJob.join()
+                    if (prefs.getBoolean(PREF_PENDING_CLOUD_SYNC, false)) {
+                        performSyncToCloudInternal()
+                    }
+                }
             }
         }
         try {
             FirebaseAuth.getInstance().addAuthStateListener(authListener!!)
         } catch (e: Exception) {}
+    }
+
+    private fun getTombstones(prefKey: String): Set<String> {
+        return HashSet(prefs.getStringSet(prefKey, emptySet()) ?: emptySet())
+    }
+
+    private fun addTombstone(prefKey: String, id: String) {
+        val updated = HashSet(prefs.getStringSet(prefKey, emptySet()) ?: emptySet())
+        updated.add(id)
+        prefs.edit().putStringSet(prefKey, updated).apply()
+    }
+
+    private fun removeTombstone(prefKey: String, id: String) {
+        val current = prefs.getStringSet(prefKey, null) ?: return
+        if (current.contains(id)) {
+            val updated = HashSet(current)
+            updated.remove(id)
+            prefs.edit().putStringSet(prefKey, updated).apply()
+        }
+    }
+
+    private fun getItemTimestamp(prefix: String, id: String): Long {
+        return prefs.getLong("${prefix}_$id", 0L)
+    }
+
+    private fun setItemTimestamp(prefix: String, id: String, ts: Long) {
+        prefs.edit().putLong("${prefix}_$id", ts).apply()
+    }
+
+    private fun markLocalMutation(now: Long = System.currentTimeMillis()): Long {
+        val prev = prefs.getLong(PREF_LOCAL_LAST_MUTATION_AT, 0L)
+        val ts = maxOf(now, prev + 1L)
+        prefs.edit()
+            .putLong(PREF_LOCAL_LAST_MUTATION_AT, ts)
+            .putBoolean(PREF_PENDING_CLOUD_SYNC, true)
+            .apply()
+        return ts
     }
 
     private fun getTodayDateStr(): String {
@@ -186,8 +290,12 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
             .putString("water_last_date", getTodayDateStr())
             .putInt("water_current_ml", newAmount)
             .apply()
-        updateTodayDayRecord()
-        syncToCloud()
+        viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
+            val ts = markLocalMutation()
+            updateTodayDayRecordInternal(ts)
+            performSyncToCloudInternal()
+        }
     }
 
     fun deleteWaterLog(entry: WaterLogEntry) {
@@ -201,8 +309,12 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
             .putString("water_last_date", getTodayDateStr())
             .putInt("water_current_ml", newAmount)
             .apply()
-        updateTodayDayRecord()
-        syncToCloud()
+        viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
+            val ts = markLocalMutation()
+            updateTodayDayRecordInternal(ts)
+            performSyncToCloudInternal()
+        }
     }
 
     fun resetWater() {
@@ -215,22 +327,35 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
             .putString("water_logs_json", "[]")
             .putBoolean("water_auto_mode", false)
             .apply()
-        updateTodayDayRecord()
-        syncToCloud()
+        viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
+            val ts = markLocalMutation()
+            updateTodayDayRecordInternal(ts)
+            performSyncToCloudInternal()
+        }
     }
 
     fun setWaterTarget(targetMl: Int) {
         _waterTargetMl.value = targetMl
         prefs.edit().putInt("water_target_ml", targetMl).apply()
+        viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
+            markLocalMutation()
+            performSyncToCloudInternal()
+        }
     }
 
     fun toggleWaterAutoMode(enabled: Boolean) {
         _waterAutoModeEnabled.value = enabled
         prefs.edit().putBoolean("water_auto_mode", enabled).apply()
-        if (enabled) {
+        if (enabled && isWinterArcSeason() && _arcNotificationsEnabled.value) {
             scheduleAllSmartWaterSlots()
         }
-        syncToCloud()
+        viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
+            markLocalMutation()
+            performSyncToCloudInternal()
+        }
     }
 
     fun autoSyncWaterToCurrentTime(): Int {
@@ -247,7 +372,12 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                 .putString("water_last_date", getTodayDateStr())
                 .putInt("water_current_ml", targetExpected)
                 .apply()
-            updateTodayDayRecord()
+            viewModelScope.launch(Dispatchers.IO) {
+                initJob.join()
+                val ts = markLocalMutation()
+                updateTodayDayRecordInternal(ts)
+                performSyncToCloudInternal()
+            }
         }
         return targetExpected
     }
@@ -260,7 +390,7 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
             .putInt("water_reminder_interval_mins", intervalMins)
             .apply()
 
-        if (enabled) {
+        if (enabled && isWinterArcSeason() && _arcNotificationsEnabled.value) {
             scheduleAllSmartWaterSlots()
         } else {
             cancelAllSmartWaterReminders()
@@ -296,6 +426,10 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun scheduleAllSmartWaterSlots() {
+        if (!isWinterArcSeason()) {
+            cancelAllSmartWaterReminders()
+            return
+        }
         try {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val nowMs = System.currentTimeMillis()
@@ -353,8 +487,10 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleArcNotifications(enabled: Boolean) {
         _arcNotificationsEnabled.value = enabled
         prefs.edit().putBoolean("arc_notifications_enabled", enabled).apply()
-        if (enabled) {
-            scheduleAllSmartWaterSlots()
+        if (enabled && isWinterArcSeason()) {
+            if (_waterReminderEnabled.value) {
+                scheduleAllSmartWaterSlots()
+            }
             scheduleAllWorkoutsAlarms()
             scheduleAllTaskAlarms()
         } else {
@@ -365,8 +501,15 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun scheduleAllWorkoutsAlarms() {
-        if (!_arcNotificationsEnabled.value) return
-        workouts.value.forEach {
+        if (!isWinterArcSeason() || !_arcNotificationsEnabled.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            scheduleWorkoutsListAlarms(dao.getWorkoutsList())
+        }
+    }
+
+    private fun scheduleWorkoutsListAlarms(list: List<WinterArcWorkoutItem>) {
+        if (!isWinterArcSeason() || !_arcNotificationsEnabled.value) return
+        list.forEach {
             if (!it.isCompleted) {
                 scheduleWorkoutAlarm(it)
             }
@@ -374,9 +517,16 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun cancelAllWorkoutReminders() {
+        cancelWorkoutsListAlarms(workouts.value)
+        viewModelScope.launch(Dispatchers.IO) {
+            cancelWorkoutsListAlarms(dao.getWorkoutsList())
+        }
+    }
+
+    private fun cancelWorkoutsListAlarms(list: List<WinterArcWorkoutItem>) {
         try {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-            workouts.value.forEach {
+            list.forEach {
                 val intent = Intent(context, WinterArcAlarmReceiver::class.java)
                 val pendingIntent = PendingIntent.getBroadcast(
                     context,
@@ -390,8 +540,15 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun scheduleAllTaskAlarms() {
-        if (!_arcNotificationsEnabled.value) return
-        dayTasks.value.forEach {
+        if (!isWinterArcSeason() || !_arcNotificationsEnabled.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            scheduleTasksListAlarms(dao.getDayTasksList())
+        }
+    }
+
+    private fun scheduleTasksListAlarms(list: List<WinterArcDayTask>) {
+        if (!isWinterArcSeason() || !_arcNotificationsEnabled.value) return
+        list.forEach {
             if (!it.isCompleted && it.notificationScheduled) {
                 val cal = parseTimeToCalendar(it.scheduledTime)
                 if (cal != null) {
@@ -404,9 +561,16 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun cancelAllTaskReminders() {
+        cancelTasksListAlarms(dayTasks.value)
+        viewModelScope.launch(Dispatchers.IO) {
+            cancelTasksListAlarms(dao.getDayTasksList())
+        }
+    }
+
+    private fun cancelTasksListAlarms(list: List<WinterArcDayTask>) {
         try {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-            dayTasks.value.forEach {
+            list.forEach {
                 val intent = Intent(context, WinterArcAlarmReceiver::class.java)
                 val pendingIntent = PendingIntent.getBroadcast(
                     context,
@@ -442,30 +606,43 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
             .putString("timeline_mode", mode)
             .putLong("custom_target_date_ms", customEndDateMs)
             .apply()
+        viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
+            markLocalMutation()
+            performSyncToCloudInternal()
+        }
     }
 
     // Toggle challenge completion
     fun toggleChallenge(challenge: WinterArcChallenge) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             val updated = challenge.copy(
                 isCompleted = !challenge.isCompleted,
                 completedDate = if (!challenge.isCompleted) getTodayDateStr() else ""
             )
             dao.updateChallenge(updated)
-            updateTodayDayRecord()
+            val ts = markLocalMutation()
+            setItemTimestamp("ch_ts", challenge.id, ts)
+            updateTodayDayRecordInternal(ts)
+            performSyncToCloudInternal()
         }
     }
 
     fun updateChallengeTime(challenge: WinterArcChallenge, newTime: String, customValue: String = challenge.customValue) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             val updated = challenge.copy(targetTime = newTime, customValue = customValue)
             dao.updateChallenge(updated)
-            syncToCloud()
+            val ts = markLocalMutation()
+            setItemTimestamp("ch_ts", challenge.id, ts)
+            performSyncToCloudInternal()
         }
     }
 
     fun addCustomChallenge(title: String, subtitle: String, category: String, targetTime: String, customValue: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             val newChallenge = WinterArcChallenge(
                 id = "custom_" + System.currentTimeMillis(),
                 title = title,
@@ -476,37 +653,50 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                 isCustom = true,
                 orderIndex = 100
             )
+            removeTombstone(PREF_DELETED_CHALLENGE_IDS, newChallenge.id)
             dao.insertChallenge(newChallenge)
-            syncToCloud()
+            val ts = markLocalMutation()
+            setItemTimestamp("ch_ts", newChallenge.id, ts)
+            updateTodayDayRecordInternal(ts)
+            performSyncToCloudInternal()
         }
     }
 
     fun deleteChallenge(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
+            addTombstone(PREF_DELETED_CHALLENGE_IDS, id)
             dao.deleteChallenge(id)
+            val ts = markLocalMutation()
             val uid = getEffectiveUid()
             try {
                 FirebaseFirestore.getInstance().collection("users").document(uid)
                     .collection("winter_arc_challenges").document(id)
                     .delete()
-            } catch (e: Exception) {}
-            updateTodayDayRecord()
-            syncToCloud()
+            } catch (e: Exception) {
+                android.util.Log.e("WinterArcCloud", "deleteChallenge subcollection failed", e)
+            }
+            updateTodayDayRecordInternal(ts)
+            performSyncToCloudInternal()
         }
     }
 
     // Workouts management
     fun toggleWorkout(workout: WinterArcWorkoutItem) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             val updated = workout.copy(isCompleted = !workout.isCompleted)
             dao.updateWorkout(updated)
-            updateTodayDayRecord()
-            syncToCloud()
+            val ts = markLocalMutation()
+            setItemTimestamp("w_ts", workout.id.toString(), ts)
+            updateTodayDayRecordInternal(ts)
+            performSyncToCloudInternal()
         }
     }
 
     fun addWorkout(name: String, sets: Int, reps: String, time: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             val notifId = (System.currentTimeMillis() % 100000).toInt() + 2000
             val item = WinterArcWorkoutItem(
                 name = name,
@@ -517,31 +707,49 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                 notificationScheduled = true,
                 notificationId = notifId
             )
-            val id = dao.insertWorkout(item)
-            scheduleWorkoutAlarm(item.copy(id = id.toInt()))
-            syncToCloud()
+            val id = dao.insertWorkout(item).toInt()
+            removeTombstone(PREF_DELETED_WORKOUT_IDS, id.toString())
+            val ts = markLocalMutation()
+            setItemTimestamp("w_ts", id.toString(), ts)
+            if (isWinterArcSeason() && _arcNotificationsEnabled.value) {
+                scheduleWorkoutAlarm(item.copy(id = id))
+            }
+            updateTodayDayRecordInternal(ts)
+            performSyncToCloudInternal()
         }
     }
 
     fun updateWorkout(workout: WinterArcWorkoutItem) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             dao.updateWorkout(workout)
-            scheduleWorkoutAlarm(workout)
-            syncToCloud()
+            val ts = markLocalMutation()
+            setItemTimestamp("w_ts", workout.id.toString(), ts)
+            if (isWinterArcSeason() && _arcNotificationsEnabled.value) {
+                scheduleWorkoutAlarm(workout)
+            }
+            performSyncToCloudInternal()
         }
     }
 
     fun deleteWorkout(id: Int) {
         viewModelScope.launch(Dispatchers.IO) {
-            cancelWorkoutAlarm(id)
+            initJob.join()
+            val existing = dao.getWorkoutById(id)
+            cancelWorkoutAlarm(id, existing?.notificationId ?: 0)
+            addTombstone(PREF_DELETED_WORKOUT_IDS, id.toString())
             dao.deleteWorkout(id)
+            val ts = markLocalMutation()
             val uid = getEffectiveUid()
             try {
                 FirebaseFirestore.getInstance().collection("users").document(uid)
                     .collection("winter_arc_workouts").document(id.toString())
                     .delete()
-            } catch (e: Exception) {}
-            syncToCloud()
+            } catch (e: Exception) {
+                android.util.Log.e("WinterArcCloud", "deleteWorkout subcollection failed", e)
+            }
+            updateTodayDayRecordInternal(ts)
+            performSyncToCloudInternal()
         }
     }
 
@@ -555,6 +763,7 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun scheduleWorkoutAlarm(workout: WinterArcWorkoutItem) {
+        if (!isWinterArcSeason() || !_arcNotificationsEnabled.value) return
         try {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val calendar = parseTimeToCalendar(workout.targetTime) ?: return
@@ -603,17 +812,23 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun cancelWorkoutAlarm(workoutId: Int) {
+    private fun cancelWorkoutAlarm(workoutId: Int, notificationId: Int = 0) {
         try {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val intent = Intent(context, WinterArcAlarmReceiver::class.java)
-            val pendingIntent = PendingIntent.getBroadcast(
-                context,
-                workoutId + 2000,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            alarmManager.cancel(pendingIntent)
+            val idsToCancel = buildSet {
+                add(workoutId + 2000)
+                if (notificationId > 0) add(notificationId)
+            }
+            idsToCancel.forEach { reqCode ->
+                val pendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    reqCode,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                alarmManager.cancel(pendingIntent)
+            }
         } catch (e: Exception) {}
     }
 
@@ -645,6 +860,7 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     // Day Planner & Night Blueprint
     fun addDayTask(title: String, time: String, targetDate: String, hour: Int, minute: Int) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             val task = WinterArcDayTask(
                 title = title,
                 scheduledTime = time,
@@ -652,40 +868,56 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                 notificationScheduled = true,
                 notificationId = (System.currentTimeMillis() % 100000).toInt()
             )
-            val id = dao.insertDayTask(task)
-            scheduleTaskAlarm(task.copy(id = id.toInt()), hour, minute, targetDate)
-            syncToCloud()
+            val id = dao.insertDayTask(task).toInt()
+            removeTombstone(PREF_DELETED_TASK_IDS, id.toString())
+            val ts = markLocalMutation()
+            setItemTimestamp("t_ts", id.toString(), ts)
+            if (isWinterArcSeason() && _arcNotificationsEnabled.value) {
+                scheduleTaskAlarm(task.copy(id = id), hour, minute, targetDate)
+            }
+            performSyncToCloudInternal()
         }
     }
 
     fun toggleDayTask(task: WinterArcDayTask) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             dao.updateDayTask(task.copy(isCompleted = !task.isCompleted))
-            syncToCloud()
+            val ts = markLocalMutation()
+            setItemTimestamp("t_ts", task.id.toString(), ts)
+            performSyncToCloudInternal()
         }
     }
 
     fun updateDayTask(task: WinterArcDayTask, hour: Int = 0, minute: Int = 0) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             dao.updateDayTask(task)
-            if (task.notificationScheduled && (hour > 0 || minute > 0)) {
+            val ts = markLocalMutation()
+            setItemTimestamp("t_ts", task.id.toString(), ts)
+            if (isWinterArcSeason() && _arcNotificationsEnabled.value && task.notificationScheduled && (hour > 0 || minute > 0)) {
                 scheduleTaskAlarm(task, hour, minute, task.targetDate)
             }
-            syncToCloud()
+            performSyncToCloudInternal()
         }
     }
 
     fun deleteDayTask(task: WinterArcDayTask) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             cancelTaskAlarm(task)
+            addTombstone(PREF_DELETED_TASK_IDS, task.id.toString())
             dao.deleteDayTask(task.id)
+            markLocalMutation()
             val uid = getEffectiveUid()
             try {
                 FirebaseFirestore.getInstance().collection("users").document(uid)
                     .collection("winter_arc_tasks").document(task.id.toString())
                     .delete()
-            } catch (e: Exception) {}
-            syncToCloud()
+            } catch (e: Exception) {
+                android.util.Log.e("WinterArcCloud", "deleteDayTask subcollection failed", e)
+            }
+            performSyncToCloudInternal()
         }
     }
 
@@ -702,7 +934,9 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveRunRecord(record: WinterArcRunRecord) {
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
             dao.insertRun(record)
+            markLocalMutation()
             val uid = getEffectiveUid()
             try {
                 FirebaseFirestore.getInstance().collection("users").document(uid)
@@ -711,11 +945,12 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: Exception) {
                 android.util.Log.e("WinterArcCloud", "saveRunRecord error", e)
             }
-            syncToCloud()
+            performSyncToCloudInternal()
         }
     }
 
     private fun scheduleTaskAlarm(task: WinterArcDayTask, hour: Int, minute: Int, targetDateStr: String) {
+        if (!isWinterArcSeason() || !_arcNotificationsEnabled.value) return
         try {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val calendar = Calendar.getInstance()
@@ -785,54 +1020,78 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // Daily records for Analysis Calendar
-    private fun updateTodayDayRecord() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val today = getTodayDateStr()
-            val currentChallenges = challenges.value
-            val currentWorkouts = workouts.value
-            val completedCount = currentChallenges.count { it.isCompleted }
-            val totalCount = currentChallenges.size.coerceAtLeast(1)
-            val isSuccess = completedCount >= (totalCount * 0.7f).toInt()
-            val anyWorkoutDone = currentWorkouts.any { it.isCompleted }
+    private suspend fun updateTodayDayRecordInternal(ts: Long = System.currentTimeMillis()) {
+        val today = getTodayDateStr()
+        val currentChallenges = dao.getChallengesList()
+        val currentWorkouts = dao.getWorkoutsList()
+        val completedCount = currentChallenges.count { it.isCompleted }
+        val totalCount = currentChallenges.size.coerceAtLeast(1)
+        val isSuccess = completedCount >= (totalCount * 0.7f).toInt()
+        val anyWorkoutDone = currentWorkouts.any { it.isCompleted }
+        val existing = dao.getDayRecord(today)
 
+        val record = WinterArcDayRecord(
+            dateStr = today,
+            completedChallengesCount = completedCount,
+            totalChallengesCount = totalCount,
+            isCompleted = isSuccess,
+            isMissed = false,
+            waterIntakeMl = _waterIntakeMl.value,
+            runDistanceKm = existing?.runDistanceKm ?: 0f,
+            workoutDone = anyWorkoutDone
+        )
+        dao.insertOrUpdateDayRecord(record)
+        setItemTimestamp("rec_ts", today, ts)
+    }
+
+    private suspend fun seedCalendarHistoryIfEmptyInternal() {
+        val todayStr = getTodayDateStr()
+        val existingToday = dao.getDayRecord(todayStr)
+        if (existingToday == null) {
+            val totalCount = dao.getChallengesList().size.coerceAtLeast(12)
             val record = WinterArcDayRecord(
-                dateStr = today,
-                completedChallengesCount = completedCount,
+                dateStr = todayStr,
+                completedChallengesCount = 0,
                 totalChallengesCount = totalCount,
-                isCompleted = isSuccess,
+                isCompleted = false,
                 isMissed = false,
                 waterIntakeMl = _waterIntakeMl.value,
                 runDistanceKm = 0f,
-                workoutDone = anyWorkoutDone
+                workoutDone = false
             )
             dao.insertOrUpdateDayRecord(record)
-            syncToCloud()
         }
     }
 
-    private fun seedCalendarHistoryIfEmpty() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val todayStr = getTodayDateStr()
-            val existingToday = dao.getDayRecord(todayStr)
-            if (existingToday == null) {
-                val record = WinterArcDayRecord(
-                    dateStr = todayStr,
-                    completedChallengesCount = 0,
-                    totalChallengesCount = 12,
-                    isCompleted = false,
-                    isMissed = false,
-                    waterIntakeMl = _waterIntakeMl.value,
-                    runDistanceKm = 0f,
-                    workoutDone = false
-                )
-                dao.insertOrUpdateDayRecord(record)
-            }
+    /**
+     * Resets ONLY daily completion checkboxes when a new yearly Winter Arc season starts.
+     * Never deletes user data (custom challenges, workouts, day tasks, day records, or run records).
+     */
+    private suspend fun handleSeasonTransitionIfNeededInternal() {
+        val currentSeasonId = getCurrentWinterArcSeasonId() ?: return
+        val lastSeasonId = prefs.getString(PREF_LAST_SEASON_ID, null)
+        if (lastSeasonId == null) {
+            prefs.edit().putString(PREF_LAST_SEASON_ID, currentSeasonId).apply()
+            return
+        }
+        if (lastSeasonId != currentSeasonId) {
+            dao.resetAllChallengesCompletion()
+            dao.resetAllWorkoutsCompletion()
+            dao.resetAllDayTasksCompletion()
+            val ts = markLocalMutation()
+            dao.getChallengesList().forEach { setItemTimestamp("ch_ts", it.id, ts) }
+            dao.getWorkoutsList().forEach { setItemTimestamp("w_ts", it.id.toString(), ts) }
+            dao.getDayTasksList().forEach { setItemTimestamp("t_ts", it.id.toString(), ts) }
+            prefs.edit().putString(PREF_LAST_SEASON_ID, currentSeasonId).apply()
         }
     }
 
-    private fun initializeDefaultChallengesIfEmpty() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val list = mutableListOf(
+    private suspend fun seedDefaultsOnceInternal() {
+        val alreadySeeded = prefs.getBoolean(PREF_DEFAULTS_SEEDED, false)
+        if (alreadySeeded) return
+
+        if (dao.getChallengesList().isEmpty()) {
+            val list = listOf(
                 WinterArcChallenge(
                     id = "early_rise",
                     title = "ভোর ৫:০০ টায় ঘুম থেকে ওঠা (Early Monk Rise)",
@@ -937,10 +1196,8 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
             )
             dao.insertChallenges(list)
         }
-    }
 
-    private fun initializeDefaultWorkoutsIfEmpty() {
-        viewModelScope.launch(Dispatchers.IO) {
+        if (dao.getWorkoutsList().isEmpty()) {
             val defaults = listOf(
                 WinterArcWorkoutItem(name = "Push-ups (বুকডন)", sets = 4, repsOrDuration = "25 reps", targetTime = "06:30 AM", notificationId = 2001),
                 WinterArcWorkoutItem(name = "Pull-ups (চিন-আপ)", sets = 3, repsOrDuration = "10 reps", targetTime = "06:45 AM", notificationId = 2002),
@@ -948,16 +1205,29 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                 WinterArcWorkoutItem(name = "Plank (কোর স্ট্যাবিলিটি)", sets = 3, repsOrDuration = "60 sec", targetTime = "07:15 AM", notificationId = 2004),
                 WinterArcWorkoutItem(name = "Dumbbell Curls / Shoulder Press", sets = 3, repsOrDuration = "12 reps", targetTime = "07:25 AM", notificationId = 2005)
             )
-            defaults.forEach { 
-                dao.insertWorkout(it) 
-                scheduleWorkoutAlarm(it)
+            defaults.forEach {
+                val id = dao.insertWorkout(it).toInt()
+                if (isWinterArcSeason() && _arcNotificationsEnabled.value) {
+                    scheduleWorkoutAlarm(it.copy(id = id))
+                }
             }
         }
+
+        prefs.edit().putBoolean(PREF_DEFAULTS_SEEDED, true).apply()
     }
 
     fun syncToCloud() {
-        val uid = getEffectiveUid()
         viewModelScope.launch(Dispatchers.IO) {
+            initJob.join()
+            performSyncToCloudInternal()
+        }
+    }
+
+    private suspend fun performSyncToCloudInternal() {
+        syncMutex.withLock {
+            val uid = getEffectiveUid()
+            val mutationSnapshotTs = prefs.getLong(PREF_LOCAL_LAST_MUTATION_AT, 0L)
+            val pushUpdatedAt = maxOf(System.currentTimeMillis(), mutationSnapshotTs)
             try {
                 val db = FirebaseFirestore.getInstance()
                 val chList = dao.getChallengesList()
@@ -965,13 +1235,20 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                 val tList = dao.getDayTasksList()
                 val rList = dao.getDayRecordsList()
 
+                val deletedChallenges = getTombstones(PREF_DELETED_CHALLENGE_IDS).toList()
+                val deletedWorkouts = getTombstones(PREF_DELETED_WORKOUT_IDS).toList()
+                val deletedTasks = getTombstones(PREF_DELETED_TASK_IDS).toList()
+
                 val payload = hashMapOf<String, Any>(
                     "waterIntakeMl" to _waterIntakeMl.value,
                     "waterTargetMl" to _waterTargetMl.value,
                     "waterAutoMode" to _waterAutoModeEnabled.value,
                     "timelineMode" to _timelineMode.value,
                     "customTargetDateMs" to _customTargetDateMs.value,
-                    "updatedAt" to System.currentTimeMillis(),
+                    "updatedAt" to pushUpdatedAt,
+                    "deletedChallengeIds" to deletedChallenges,
+                    "deletedWorkoutIds" to deletedWorkouts,
+                    "deletedTaskIds" to deletedTasks,
                     "waterLogs" to _waterLogs.value.map { wl ->
                         hashMapOf(
                             "id" to wl.id,
@@ -990,7 +1267,8 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                             "isCompleted" to ch.isCompleted,
                             "completedDate" to ch.completedDate,
                             "orderIndex" to ch.orderIndex,
-                            "isCustom" to ch.isCustom
+                            "isCustom" to ch.isCustom,
+                            "updatedAt" to getItemTimestamp("ch_ts", ch.id)
                         )
                     },
                     "workouts" to wList.map { w ->
@@ -1001,7 +1279,10 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                             "repsOrDuration" to w.repsOrDuration,
                             "targetTime" to w.targetTime,
                             "isCompleted" to w.isCompleted,
-                            "dateStr" to w.dateStr
+                            "dateStr" to w.dateStr,
+                            "notificationScheduled" to w.notificationScheduled,
+                            "notificationId" to w.notificationId,
+                            "updatedAt" to getItemTimestamp("w_ts", w.id.toString())
                         )
                     },
                     "dayTasks" to tList.map { t ->
@@ -1010,7 +1291,10 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                             "title" to t.title,
                             "scheduledTime" to t.scheduledTime,
                             "isCompleted" to t.isCompleted,
-                            "targetDate" to t.targetDate
+                            "targetDate" to t.targetDate,
+                            "notificationScheduled" to t.notificationScheduled,
+                            "notificationId" to t.notificationId,
+                            "updatedAt" to getItemTimestamp("t_ts", t.id.toString())
                         )
                     },
                     "dayRecords" to rList.map { r ->
@@ -1022,14 +1306,26 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                             "isMissed" to r.isMissed,
                             "waterIntakeMl" to r.waterIntakeMl,
                             "runDistanceKm" to r.runDistanceKm.toDouble(),
-                            "workoutDone" to r.workoutDone
+                            "workoutDone" to r.workoutDone,
+                            "updatedAt" to getItemTimestamp("rec_ts", r.dateStr)
                         )
                     }
                 )
 
+                lastSyncedMutationTs = mutationSnapshotTs
+
                 db.collection("users").document(uid)
                     .collection("winter_arc").document("state")
                     .set(payload, SetOptions.merge())
+                    .addOnSuccessListener {
+                        if (prefs.getLong(PREF_LOCAL_LAST_MUTATION_AT, 0L) <= mutationSnapshotTs) {
+                            prefs.edit().putBoolean(PREF_PENDING_CLOUD_SYNC, false).apply()
+                        }
+                    }
+                    .addOnFailureListener { e ->
+                        prefs.edit().putBoolean(PREF_PENDING_CLOUD_SYNC, true).apply()
+                        android.util.Log.e("WinterArcCloud", "syncToCloud state commit failed", e)
+                    }
 
                 // Also write each workout, challenge, and task into Firestore subcollections
                 for (w in wList) {
@@ -1048,6 +1344,7 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                         .set(t, SetOptions.merge())
                 }
             } catch (e: Exception) {
+                prefs.edit().putBoolean(PREF_PENDING_CLOUD_SYNC, true).apply()
                 android.util.Log.e("WinterArcCloud", "syncToCloud error", e)
             }
         }
@@ -1069,107 +1366,236 @@ class WinterArcViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 if (doc != null && doc.exists()) {
                     viewModelScope.launch(Dispatchers.IO) {
-                        try {
-                            val water = (doc.getLong("waterIntakeMl") ?: 0L).toInt()
-                            val target = (doc.getLong("waterTargetMl") ?: 3500L).toInt()
-                            val autoMode = doc.getBoolean("waterAutoMode") ?: false
-                            val tlMode = doc.getString("timelineMode") ?: "90_days"
-                            val customDate = doc.getLong("customTargetDateMs") ?: 0L
+                        initJob.join()
+                        var shouldPushBackToCloud = false
+                        syncMutex.withLock {
+                            try {
+                                val docUpdatedAt = doc.getLong("updatedAt") ?: 0L
+                                val localLastMutation = prefs.getLong(PREF_LOCAL_LAST_MUTATION_AT, 0L)
+                                val hasPendingLocalSync = prefs.getBoolean(PREF_PENDING_CLOUD_SYNC, false)
 
-                            _waterIntakeMl.value = water
-                            _waterTargetMl.value = target
-                            _waterAutoModeEnabled.value = autoMode
-                            _timelineMode.value = tlMode
-                            _customTargetDateMs.value = customDate
+                                // Local changes are authoritative when newer or while offline edits are pending
+                                val cloudTopLevelIsNewer = docUpdatedAt > localLastMutation && !hasPendingLocalSync
+                                if (cloudTopLevelIsNewer) {
+                                    val todayStr = getTodayDateStr()
+                                    val waterDateMatch = prefs.getString("water_last_date", "") == todayStr
+                                    val todayStartMs = Calendar.getInstance().apply {
+                                        set(Calendar.HOUR_OF_DAY, 0)
+                                        set(Calendar.MINUTE, 0)
+                                        set(Calendar.SECOND, 0)
+                                        set(Calendar.MILLISECOND, 0)
+                                    }.timeInMillis
 
-                            prefs.edit()
-                                .putInt("water_current_ml", water)
-                                .putInt("water_target_ml", target)
-                                .putBoolean("water_auto_mode", autoMode)
-                                .putString("timeline_mode", tlMode)
-                                .putLong("custom_target_date_ms", customDate)
-                                .apply()
+                                    val target = (doc.getLong("waterTargetMl") ?: 3500L).toInt()
+                                    val tlMode = doc.getString("timelineMode") ?: "90_days"
+                                    val customDate = doc.getLong("customTargetDateMs") ?: 0L
+                                    _waterTargetMl.value = target
+                                    _timelineMode.value = tlMode
+                                    _customTargetDateMs.value = customDate
 
-                            @Suppress("UNCHECKED_CAST")
-                            val rawWaterLogs = doc.get("waterLogs") as? List<Map<String, Any>>
-                            if (rawWaterLogs != null) {
-                                val loadedLogs = rawWaterLogs.mapNotNull { m ->
-                                    val amount = (m["amountMl"] as? Long)?.toInt() ?: return@mapNotNull null
-                                    val time = m["timeFormatted"] as? String ?: ""
-                                    val id = (m["id"] as? Long) ?: System.currentTimeMillis()
-                                    WaterLogEntry(id = id, amountMl = amount, timeFormatted = time)
+                                    val editor = prefs.edit()
+                                        .putInt("water_target_ml", target)
+                                        .putString("timeline_mode", tlMode)
+                                        .putLong("custom_target_date_ms", customDate)
+
+                                    if (docUpdatedAt >= todayStartMs || !waterDateMatch) {
+                                        val water = (doc.getLong("waterIntakeMl") ?: 0L).toInt()
+                                        val autoMode = doc.getBoolean("waterAutoMode") ?: false
+                                        _waterIntakeMl.value = water
+                                        _waterAutoModeEnabled.value = autoMode
+                                        editor.putInt("water_current_ml", water)
+                                            .putBoolean("water_auto_mode", autoMode)
+                                            .putString("water_last_date", todayStr)
+
+                                        @Suppress("UNCHECKED_CAST")
+                                        val rawWaterLogs = doc.get("waterLogs") as? List<Map<String, Any>>
+                                        if (rawWaterLogs != null) {
+                                            val loadedLogs = rawWaterLogs.mapNotNull { m ->
+                                                val amount = (m["amountMl"] as? Long)?.toInt() ?: return@mapNotNull null
+                                                val time = m["timeFormatted"] as? String ?: ""
+                                                val id = (m["id"] as? Long) ?: System.currentTimeMillis()
+                                                WaterLogEntry(id = id, amountMl = amount, timeFormatted = time)
+                                            }
+                                            _waterLogs.value = loadedLogs
+                                            saveWaterLogs(loadedLogs)
+                                        }
+                                    }
+                                    editor.apply()
                                 }
-                                _waterLogs.value = loadedLogs
-                                saveWaterLogs(loadedLogs)
-                            }
 
-                            @Suppress("UNCHECKED_CAST")
-                            val rawChallenges = doc.get("challenges") as? List<Map<String, Any>>
-                            rawChallenges?.forEach { map ->
-                                val chId = map["id"] as? String ?: return@forEach
-                                val ch = WinterArcChallenge(
-                                    id = chId,
-                                    title = map["title"] as? String ?: "",
-                                    subtitle = map["subtitle"] as? String ?: "",
-                                    category = map["category"] as? String ?: "discipline",
-                                    targetTime = map["targetTime"] as? String ?: "",
-                                    customValue = map["customValue"] as? String ?: "",
-                                    isCompleted = map["isCompleted"] as? Boolean ?: false,
-                                    completedDate = map["completedDate"] as? String ?: "",
-                                    orderIndex = (map["orderIndex"] as? Long)?.toInt() ?: 0,
-                                    isCustom = map["isCustom"] as? Boolean ?: false
-                                )
-                                dao.insertChallenge(ch)
-                            }
+                                // Merge challenges by id + timestamp + tombstone
+                                val deletedChallengeIds = getTombstones(PREF_DELETED_CHALLENGE_IDS)
+                                val localChallenges = dao.getChallengesList().associateBy { it.id }
+                                @Suppress("UNCHECKED_CAST")
+                                val rawChallenges = doc.get("challenges") as? List<Map<String, Any>>
+                                rawChallenges?.forEach { map ->
+                                    val chId = map["id"] as? String ?: return@forEach
+                                    if (deletedChallengeIds.contains(chId)) {
+                                        shouldPushBackToCloud = true
+                                        return@forEach
+                                    }
+                                    val cloudItemTs = (map["updatedAt"] as? Number)?.toLong() ?: docUpdatedAt
+                                    val localExisting = localChallenges[chId]
+                                    val localItemTs = getItemTimestamp("ch_ts", chId)
 
-                            @Suppress("UNCHECKED_CAST")
-                            val rawWorkouts = doc.get("workouts") as? List<Map<String, Any>>
-                            rawWorkouts?.forEach { map ->
-                                val wId = (map["id"] as? Long)?.toInt() ?: 0
-                                val w = WinterArcWorkoutItem(
-                                    id = wId,
-                                    name = map["name"] as? String ?: "",
-                                    sets = (map["sets"] as? Long)?.toInt() ?: 3,
-                                    repsOrDuration = map["repsOrDuration"] as? String ?: "",
-                                    targetTime = map["targetTime"] as? String ?: "",
-                                    isCompleted = map["isCompleted"] as? Boolean ?: false,
-                                    dateStr = map["dateStr"] as? String ?: getTodayDateStr()
-                                )
-                                dao.insertWorkout(w)
-                            }
+                                    val shouldApply = if (localExisting == null) {
+                                        !hasPendingLocalSync || cloudItemTs > localLastMutation
+                                    } else {
+                                        cloudItemTs > localItemTs && (!hasPendingLocalSync || cloudItemTs > localLastMutation)
+                                    }
 
-                            @Suppress("UNCHECKED_CAST")
-                            val rawTasks = doc.get("dayTasks") as? List<Map<String, Any>>
-                            rawTasks?.forEach { map ->
-                                val tId = (map["id"] as? Long)?.toInt() ?: 0
-                                val t = WinterArcDayTask(
-                                    id = tId,
-                                    title = map["title"] as? String ?: "",
-                                    scheduledTime = map["scheduledTime"] as? String ?: "",
-                                    targetDate = map["targetDate"] as? String ?: getTodayDateStr(),
-                                    isCompleted = map["isCompleted"] as? Boolean ?: false
-                                )
-                                dao.insertDayTask(t)
-                            }
+                                    if (shouldApply) {
+                                        val ch = WinterArcChallenge(
+                                            id = chId,
+                                            title = map["title"] as? String ?: "",
+                                            subtitle = map["subtitle"] as? String ?: "",
+                                            category = map["category"] as? String ?: "discipline",
+                                            targetTime = map["targetTime"] as? String ?: "",
+                                            customValue = map["customValue"] as? String ?: "",
+                                            isCompleted = map["isCompleted"] as? Boolean ?: false,
+                                            completedDate = map["completedDate"] as? String ?: "",
+                                            orderIndex = (map["orderIndex"] as? Long)?.toInt() ?: 0,
+                                            isCustom = map["isCustom"] as? Boolean ?: false
+                                        )
+                                        dao.insertChallenge(ch)
+                                        setItemTimestamp("ch_ts", chId, cloudItemTs)
+                                    } else if (localExisting != null && localItemTs > cloudItemTs) {
+                                        shouldPushBackToCloud = true
+                                    }
+                                }
 
-                            @Suppress("UNCHECKED_CAST")
-                            val rawRecords = doc.get("dayRecords") as? List<Map<String, Any>>
-                            rawRecords?.forEach { map ->
-                                val dStr = map["dateStr"] as? String ?: return@forEach
-                                val r = WinterArcDayRecord(
-                                    dateStr = dStr,
-                                    completedChallengesCount = (map["completedChallengesCount"] as? Long)?.toInt() ?: 0,
-                                    totalChallengesCount = (map["totalChallengesCount"] as? Long)?.toInt() ?: 12,
-                                    isCompleted = map["isCompleted"] as? Boolean ?: false,
-                                    isMissed = map["isMissed"] as? Boolean ?: false,
-                                    waterIntakeMl = (map["waterIntakeMl"] as? Long)?.toInt() ?: 0,
-                                    runDistanceKm = (map["runDistanceKm"] as? Number)?.toFloat() ?: 0f,
-                                    workoutDone = map["workoutDone"] as? Boolean ?: false
-                                )
-                                dao.insertOrUpdateDayRecord(r)
+                                // Merge workouts by id + timestamp + tombstone
+                                val deletedWorkoutIds = getTombstones(PREF_DELETED_WORKOUT_IDS)
+                                val localWorkouts = dao.getWorkoutsList().associateBy { it.id }
+                                @Suppress("UNCHECKED_CAST")
+                                val rawWorkouts = doc.get("workouts") as? List<Map<String, Any>>
+                                rawWorkouts?.forEach { map ->
+                                    val wId = (map["id"] as? Long)?.toInt() ?: return@forEach
+                                    if (wId <= 0) return@forEach
+                                    if (deletedWorkoutIds.contains(wId.toString())) {
+                                        shouldPushBackToCloud = true
+                                        return@forEach
+                                    }
+                                    val cloudItemTs = (map["updatedAt"] as? Number)?.toLong() ?: docUpdatedAt
+                                    val localExisting = localWorkouts[wId]
+                                    val localItemTs = getItemTimestamp("w_ts", wId.toString())
+
+                                    val shouldApply = if (localExisting == null) {
+                                        !hasPendingLocalSync || cloudItemTs > localLastMutation
+                                    } else {
+                                        cloudItemTs > localItemTs && (!hasPendingLocalSync || cloudItemTs > localLastMutation)
+                                    }
+
+                                    if (shouldApply) {
+                                        val notifId = localExisting?.notificationId
+                                            ?: ((map["notificationId"] as? Number)?.toInt() ?: (wId + 2000))
+                                        val notifScheduled = localExisting?.notificationScheduled
+                                            ?: (map["notificationScheduled"] as? Boolean ?: true)
+                                        val w = WinterArcWorkoutItem(
+                                            id = wId,
+                                            name = map["name"] as? String ?: "",
+                                            sets = (map["sets"] as? Long)?.toInt() ?: 3,
+                                            repsOrDuration = map["repsOrDuration"] as? String ?: "",
+                                            targetTime = map["targetTime"] as? String ?: "",
+                                            isCompleted = map["isCompleted"] as? Boolean ?: false,
+                                            dateStr = map["dateStr"] as? String ?: getTodayDateStr(),
+                                            notificationScheduled = notifScheduled,
+                                            notificationId = notifId
+                                        )
+                                        dao.insertWorkout(w)
+                                        setItemTimestamp("w_ts", wId.toString(), cloudItemTs)
+                                    } else if (localExisting != null && localItemTs > cloudItemTs) {
+                                        shouldPushBackToCloud = true
+                                    }
+                                }
+
+                                // Merge day tasks by id + timestamp + tombstone
+                                val deletedTaskIds = getTombstones(PREF_DELETED_TASK_IDS)
+                                val localTasks = dao.getDayTasksList().associateBy { it.id }
+                                @Suppress("UNCHECKED_CAST")
+                                val rawTasks = doc.get("dayTasks") as? List<Map<String, Any>>
+                                rawTasks?.forEach { map ->
+                                    val tId = (map["id"] as? Long)?.toInt() ?: return@forEach
+                                    if (tId <= 0) return@forEach
+                                    if (deletedTaskIds.contains(tId.toString())) {
+                                        shouldPushBackToCloud = true
+                                        return@forEach
+                                    }
+                                    val cloudItemTs = (map["updatedAt"] as? Number)?.toLong() ?: docUpdatedAt
+                                    val localExisting = localTasks[tId]
+                                    val localItemTs = getItemTimestamp("t_ts", tId.toString())
+
+                                    val shouldApply = if (localExisting == null) {
+                                        !hasPendingLocalSync || cloudItemTs > localLastMutation
+                                    } else {
+                                        cloudItemTs > localItemTs && (!hasPendingLocalSync || cloudItemTs > localLastMutation)
+                                    }
+
+                                    if (shouldApply) {
+                                        val notifId = localExisting?.notificationId
+                                            ?: ((map["notificationId"] as? Number)?.toInt() ?: tId)
+                                        val notifScheduled = localExisting?.notificationScheduled
+                                            ?: (map["notificationScheduled"] as? Boolean ?: false)
+                                        val t = WinterArcDayTask(
+                                            id = tId,
+                                            title = map["title"] as? String ?: "",
+                                            scheduledTime = map["scheduledTime"] as? String ?: "",
+                                            targetDate = map["targetDate"] as? String ?: getTodayDateStr(),
+                                            isCompleted = map["isCompleted"] as? Boolean ?: false,
+                                            notificationScheduled = notifScheduled,
+                                            notificationId = notifId
+                                        )
+                                        dao.insertDayTask(t)
+                                        setItemTimestamp("t_ts", tId.toString(), cloudItemTs)
+                                    } else if (localExisting != null && localItemTs > cloudItemTs) {
+                                        shouldPushBackToCloud = true
+                                    }
+                                }
+
+                                // Merge day records by dateStr + timestamp
+                                val localRecords = dao.getDayRecordsList().associateBy { it.dateStr }
+                                @Suppress("UNCHECKED_CAST")
+                                val rawRecords = doc.get("dayRecords") as? List<Map<String, Any>>
+                                rawRecords?.forEach { map ->
+                                    val dStr = map["dateStr"] as? String ?: return@forEach
+                                    val cloudItemTs = (map["updatedAt"] as? Number)?.toLong() ?: docUpdatedAt
+                                    val localExisting = localRecords[dStr]
+                                    val localItemTs = getItemTimestamp("rec_ts", dStr)
+
+                                    val shouldApply = if (localExisting == null) {
+                                        true
+                                    } else {
+                                        cloudItemTs > localItemTs && (!hasPendingLocalSync || cloudItemTs > localLastMutation)
+                                    }
+
+                                    if (shouldApply) {
+                                        val r = WinterArcDayRecord(
+                                            dateStr = dStr,
+                                            completedChallengesCount = (map["completedChallengesCount"] as? Long)?.toInt() ?: 0,
+                                            totalChallengesCount = (map["totalChallengesCount"] as? Long)?.toInt() ?: 12,
+                                            isCompleted = map["isCompleted"] as? Boolean ?: false,
+                                            isMissed = map["isMissed"] as? Boolean ?: false,
+                                            waterIntakeMl = (map["waterIntakeMl"] as? Long)?.toInt() ?: 0,
+                                            runDistanceKm = (map["runDistanceKm"] as? Number)?.toFloat() ?: 0f,
+                                            workoutDone = map["workoutDone"] as? Boolean ?: false
+                                        )
+                                        dao.insertOrUpdateDayRecord(r)
+                                        setItemTimestamp("rec_ts", dStr, cloudItemTs)
+                                    } else if (localExisting != null && localItemTs > cloudItemTs) {
+                                        shouldPushBackToCloud = true
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                android.util.Log.e("WinterArcCloud", "syncFromCloud parse error", e)
                             }
-                        } catch (e: Exception) {
-                            android.util.Log.e("WinterArcCloud", "syncFromCloud parse error", e)
+                        }
+
+                        val currentMutationTs = prefs.getLong(PREF_LOCAL_LAST_MUTATION_AT, 0L)
+                        val pendingSync = prefs.getBoolean(PREF_PENDING_CLOUD_SYNC, false)
+                        if (!doc.metadata.isFromCache && (pendingSync || shouldPushBackToCloud) &&
+                            (currentMutationTs > lastSyncedMutationTs || shouldPushBackToCloud)
+                        ) {
+                            performSyncToCloudInternal()
                         }
                     }
                 }
